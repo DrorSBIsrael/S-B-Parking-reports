@@ -740,12 +740,22 @@ class TenantStore:
                     out = []
                     for row in res.data:
                         d = dict(row)
-                        if not d.get('parking_spot_number') and int(d['id']) in local_map:
-                            d['parking_spot_number'] = local_map[int(d['id'])].get('parking_spot_number') or ''
-                        if not d.get('end_date') and int(d['id']) in local_map:
-                            d['end_date'] = local_map[int(d['id'])].get('end_date') or ''
-                        if not d.get('publish_mode') and int(d['id']) in local_map:
-                            d['publish_mode'] = local_map[int(d['id'])].get('publish_mode') or 'IMMEDIATE'
+                        matched_local = local_map.get(int(d['id']))
+                        if not matched_local:
+                            # גיבוי התאמה לפי דירה ושעות אם ה-ID ב-Supabase שונה מה-ID ב-SQLite
+                            for lr in local_rows:
+                                if (str(lr.get('owner_apartment')) == str(d.get('owner_apartment'))
+                                        and str(lr.get('start_time')) == str(d.get('start_time'))
+                                        and str(lr.get('end_time')) == str(d.get('end_time'))
+                                        and str(lr.get('specific_date') or '') == str(d.get('specific_date') or '')):
+                                    matched_local = lr
+                                    break
+                        if not d.get('parking_spot_number') and matched_local:
+                            d['parking_spot_number'] = matched_local.get('parking_spot_number') or ''
+                        if not d.get('end_date') and matched_local:
+                            d['end_date'] = matched_local.get('end_date') or ''
+                        if not d.get('publish_mode') and matched_local:
+                            d['publish_mode'] = matched_local.get('publish_mode') or 'IMMEDIATE'
                         elif not d.get('publish_mode'):
                             d['publish_mode'] = 'IMMEDIATE'
                         out.append(d)
@@ -801,16 +811,26 @@ class TenantStore:
         with _db_lock:
             conn = sqlite3.connect(SQLITE_PATH)
             cur = conn.cursor()
-            cur.execute("""
-                INSERT INTO tenant_spot_shares
-                (project_number, owner_tenant_id, owner_name, owner_apartment, spots_offered, parking_spot_number, share_target_type, target_apartment,
-                 schedule_type, days_of_week, specific_date, end_date, publish_mode, start_time, end_time, is_active, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
-            """, (payload['project_number'], payload['owner_tenant_id'], payload['owner_name'], payload['owner_apartment'],
-                  payload['spots_offered'], spot_no, payload['share_target_type'], payload['target_apartment'],
-                  payload['schedule_type'], payload['days_of_week'], payload['specific_date'], end_date_val, pub_mode,
-                  payload['start_time'], payload['end_time'], now_iso))
-            if 'id' not in payload or not payload['id']:
+            if payload.get('id'):
+                cur.execute("""
+                    INSERT OR REPLACE INTO tenant_spot_shares
+                    (id, project_number, owner_tenant_id, owner_name, owner_apartment, spots_offered, parking_spot_number, share_target_type, target_apartment,
+                     schedule_type, days_of_week, specific_date, end_date, publish_mode, start_time, end_time, is_active, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+                """, (int(payload['id']), payload['project_number'], payload['owner_tenant_id'], payload['owner_name'], payload['owner_apartment'],
+                      payload['spots_offered'], spot_no, payload['share_target_type'], payload['target_apartment'],
+                      payload['schedule_type'], payload['days_of_week'], payload['specific_date'], end_date_val, pub_mode,
+                      payload['start_time'], payload['end_time'], now_iso))
+            else:
+                cur.execute("""
+                    INSERT INTO tenant_spot_shares
+                    (project_number, owner_tenant_id, owner_name, owner_apartment, spots_offered, parking_spot_number, share_target_type, target_apartment,
+                     schedule_type, days_of_week, specific_date, end_date, publish_mode, start_time, end_time, is_active, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+                """, (payload['project_number'], payload['owner_tenant_id'], payload['owner_name'], payload['owner_apartment'],
+                      payload['spots_offered'], spot_no, payload['share_target_type'], payload['target_apartment'],
+                      payload['schedule_type'], payload['days_of_week'], payload['specific_date'], end_date_val, pub_mode,
+                      payload['start_time'], payload['end_time'], now_iso))
                 payload['id'] = cur.lastrowid
             conn.commit()
             conn.close()
