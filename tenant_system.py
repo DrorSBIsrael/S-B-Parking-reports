@@ -17,9 +17,24 @@ urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 tenant_bp = Blueprint('tenant_bp', __name__)
 
-# Israel Timezone helper (UTC+2 / UTC+3)
+# Israel Timezone helper (Asia/Jerusalem: UTC+2 winter / UTC+3 summer, independent of server UTC clock on Render)
 def get_il_now():
-    return datetime.datetime.now()
+    try:
+        from zoneinfo import ZoneInfo
+        return datetime.datetime.now(ZoneInfo("Asia/Jerusalem")).replace(tzinfo=None)
+    except Exception:
+        # Fallback: compute Israel DST (last Friday before Apr 2 at 02:00 until last Sunday of Oct at 02:00)
+        utc_now = datetime.datetime.now(timezone.utc).replace(tzinfo=None)
+        year = utc_now.year
+        # March 26 is always the Friday on or before April 1
+        mar_31 = datetime.date(year, 3, 31)
+        days_since_fri = (mar_31.weekday() - 4) % 7
+        dst_start = datetime.datetime.combine(mar_31 - timedelta(days=days_since_fri), datetime.time(0, 0))
+        oct_31 = datetime.date(year, 10, 31)
+        days_since_sun = (oct_31.weekday() - 6) % 7
+        dst_end = datetime.datetime.combine(oct_31 - timedelta(days=days_since_sun), datetime.time(0, 0))
+        offset_hours = 3 if (dst_start <= utc_now < dst_end) else 2
+        return utc_now + timedelta(hours=offset_hours)
 
 def clean_il_phone(phone):
     if not phone:
@@ -1159,26 +1174,38 @@ def set_apartment_zero_spot_mode(project_number, apartment_number, is_zero_spot)
             st_el = ET.SubElement(root, f'{{{ns_uri}}}status')
 
         pooling_node = root.find('.//ns:pooling', ns)
-        max_el = None
-        if pooling_node is not None:
-            details = pooling_node.findall('ns:poolingDetail', ns)
-            target_detail = None
-            for d in details:
-                f = d.findtext('ns:facility', default='0', namespaces=ns)
-                p = d.findtext('ns:extCardProfile', default='0', namespaces=ns)
-                if f == '0' and p == '0':
-                    target_detail = d
-                    break
-            if target_detail is None and details:
-                target_detail = details[0]
-            if target_detail is not None:
-                max_el = target_detail.find('ns:maxCounter', ns)
+        if pooling_node is None:
+            pooling_node = ET.SubElement(root, f'{{{ns_uri}}}pooling')
+        details = pooling_node.findall('ns:poolingDetail', ns)
+        target_detail = None
+        for d in details:
+            f = d.findtext('ns:facility', default='0', namespaces=ns)
+            p = d.findtext('ns:extCardProfile', default='0', namespaces=ns)
+            if f == '0' and p == '0':
+                target_detail = d
+                break
+        if target_detail is None and details:
+            target_detail = details[0]
+        if target_detail is None:
+            # אם שיידט מחק את poolingDetail כאשר המונה אופס ל-0, ניצור אותו מחדש אוטומטית
+            target_detail = ET.SubElement(pooling_node, f'{{{ns_uri}}}poolingDetail')
+            ET.SubElement(target_detail, f'{{{ns_uri}}}facility').text = '0'
+            ET.SubElement(target_detail, f'{{{ns_uri}}}extCardProfile').text = '0'
+            ET.SubElement(target_detail, f'{{{ns_uri}}}maxCounter').text = '1'
+            ET.SubElement(target_detail, f'{{{ns_uri}}}presentCounter').text = '0'
+            ET.SubElement(target_detail, f'{{{ns_uri}}}overruns').text = '0'
+            ET.SubElement(target_detail, f'{{{ns_uri}}}poolingType').text = '1'
+            ET.SubElement(target_detail, f'{{{ns_uri}}}poolingProfile').text = '-1'
+        max_el = target_detail.find('ns:maxCounter', ns)
+        if max_el is None:
+            max_el = ET.SubElement(target_detail, f'{{{ns_uri}}}maxCounter')
+            max_el.text = '1'
 
         if is_zero_spot:
-            # חסימה 2 + מונה 1 (כיוון ש-0 בשיידט נחשב ללא הגבלה)
+            # איפוס מונה ל-0 + חסימה 2
             st_el.text = '2'
             if max_el is not None:
-                max_el.text = '1'
+                max_el.text = '0'
             effective_max = 0
         else:
             st_el.text = '0'
@@ -1238,7 +1265,7 @@ def adjust_apartment_max_counter(project_number, apartment_number, delta):
         root = ET.fromstring(resp.content)
         pooling_node = root.find('.//ns:pooling', ns)
         if pooling_node is None:
-            return {'success': False, 'message': 'No pooling node in contract XML'}
+            pooling_node = ET.SubElement(root, f'{{{ns_uri}}}pooling')
         details = pooling_node.findall('ns:poolingDetail', ns)
         target_detail = None
         for d in details:
@@ -1249,8 +1276,19 @@ def adjust_apartment_max_counter(project_number, apartment_number, delta):
                 break
         if target_detail is None and details:
             target_detail = details[0]
+        created_new_pooling = False
         if target_detail is None:
-            return {'success': False, 'message': 'No poolingDetail found'}
+            # כאשר שולחים maxCounter=0 לבקר שיידט, שיידט מוחק את תגית poolingDetail ומשאיר <pooling/>.
+            # לכן, כשמוסיפים חניה (+1) לדירה שהייתה על 0, ניצור מחדש את poolingDetail אוטומטית!
+            created_new_pooling = True
+            target_detail = ET.SubElement(pooling_node, f'{{{ns_uri}}}poolingDetail')
+            ET.SubElement(target_detail, f'{{{ns_uri}}}facility').text = '0'
+            ET.SubElement(target_detail, f'{{{ns_uri}}}extCardProfile').text = '0'
+            ET.SubElement(target_detail, f'{{{ns_uri}}}maxCounter').text = '0'
+            ET.SubElement(target_detail, f'{{{ns_uri}}}presentCounter').text = '0'
+            ET.SubElement(target_detail, f'{{{ns_uri}}}overruns').text = '0'
+            ET.SubElement(target_detail, f'{{{ns_uri}}}poolingType').text = '1'
+            ET.SubElement(target_detail, f'{{{ns_uri}}}poolingProfile').text = '-1'
 
         st_el = root.find('ns:status', ns)
         if st_el is None:
@@ -1259,18 +1297,21 @@ def adjust_apartment_max_counter(project_number, apartment_number, delta):
         cur_status = int((st_el.text if st_el is not None else '0') or 0)
 
         max_el = target_detail.find('ns:maxCounter', ns)
+        if max_el is None:
+            max_el = ET.SubElement(target_detail, f'{{{ns_uri}}}maxCounter')
+            max_el.text = '0'
         pres_el = target_detail.find('ns:presentCounter', ns)
-        raw_old_max = int((max_el.text if max_el is not None else '1') or 1)
+        raw_old_max = 0 if created_new_pooling else int((max_el.text if max_el is not None else '0') or 0)
         pres_val = int((pres_el.text if pres_el is not None else '0') or 0)
 
-        # אם החוזה היה חסום (status != 0), המכסה הפעילה שלו לפני השינוי הייתה 0
-        old_effective_max = 0 if cur_status != 0 else raw_old_max
+        # אם החוזה היה חסום (status != 0) או ללא poolingDetail, המכסה הפעילה שלו לפני השינוי הייתה 0
+        old_effective_max = 0 if (cur_status != 0 or created_new_pooling) else raw_old_max
         new_effective_max = max(0, old_effective_max + int(delta))
 
         if new_effective_max == 0:
-            # 0 חניות פעילות -> בשיידט שמים מונה 1 וסטטוס חסימה 2
+            # 0 חניות פעילות -> מאפסים את המונה ל-0 וחוסמים בסטטוס חסימה 2
             if max_el is not None:
-                max_el.text = '1'
+                max_el.text = '0'
             st_el.text = '2'
         else:
             # חניה 1 או יותר פעילות -> משחררים חסימה (status=0) ומגדירים את המונה למכסה הפעילה
