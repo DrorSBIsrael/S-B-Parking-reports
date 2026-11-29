@@ -36,6 +36,39 @@ def get_il_now():
         offset_hours = 3 if (dst_start <= utc_now < dst_end) else 2
         return utc_now + timedelta(hours=offset_hours)
 
+def _parse_iso_naive(val):
+    """ממיר מחרוזת תאריך/שעה מ-Supabase (שיכולה להכיל +00:00 או Z בגלל TIMESTAMPTZ) ל-datetime נאיבי להשוואה בטוחה מול get_il_now()."""
+    if not val:
+        return None
+    s = str(val).strip().replace('Z', '')
+    dt = datetime.datetime.fromisoformat(s)
+    if dt.tzinfo is not None:
+        dt = dt.replace(tzinfo=None)
+    return dt
+
+def _get_transfer_window_datetimes(tr):
+    """מחלץ את (w_start, w_end) של העברה כ-datetime נאיבי בשעון ישראל מתוך תאריכי ושעות ההזמנה או מתוך window_start/window_end."""
+    b_date = str(tr.get('booking_date') or '').strip()
+    e_date = str(tr.get('end_date') or b_date).strip()
+    s_time = str(tr.get('start_time') or '').strip()
+    e_time = str(tr.get('end_time') or '').strip()
+    if b_date and s_time and e_time:
+        try:
+            ws = datetime.datetime.strptime(f"{b_date} {s_time[:5]}", "%Y-%m-%d %H:%M")
+            if not e_date or e_date < b_date:
+                e_date = b_date
+            if e_date == b_date and e_time[:5] <= s_time[:5]:
+                e_date = (ws.date() + timedelta(days=1)).strftime('%Y-%m-%d')
+            we = datetime.datetime.strptime(f"{e_date} {e_time[:5]}", "%Y-%m-%d %H:%M")
+            if we <= ws:
+                we += timedelta(days=1)
+            return ws, we
+        except Exception:
+            pass
+    ws = _parse_iso_naive(tr.get('window_start'))
+    we = _parse_iso_naive(tr.get('window_end'))
+    return ws, we
+
 def clean_il_phone(phone):
     if not phone:
         return ""
@@ -2066,8 +2099,9 @@ def run_scheduler_cycle(min_interval_sec=0):
             reminder_mins = int(b_settings.get('reminder_minutes_before') or 30)
 
             try:
-                w_start = datetime.datetime.fromisoformat(str(tr['window_start']).replace('Z', ''))
-                w_end = datetime.datetime.fromisoformat(str(tr['window_end']).replace('Z', ''))
+                w_start, w_end = _get_transfer_window_datetimes(tr)
+                if not w_start or not w_end:
+                    continue
             except Exception:
                 continue
 
@@ -2083,8 +2117,8 @@ def run_scheduler_cycle(min_interval_sec=0):
                 should_check = True
                 if status == 'WAITING_FOR_EXIT' and tr.get('last_checked_at'):
                     try:
-                        last_chk = datetime.datetime.fromisoformat(str(tr['last_checked_at']).replace('Z', ''))
-                        if (now - last_chk).total_seconds() < (check_interval_mins * 60):
+                        last_chk = _parse_iso_naive(tr['last_checked_at'])
+                        if last_chk and (now - last_chk).total_seconds() < (check_interval_mins * 60):
                             should_check = False
                     except Exception:
                         pass
@@ -2251,19 +2285,20 @@ def _calc_transfer_used_hours(tr):
         return 0.0
     win_hours = 0.0
     try:
-        ws = datetime.datetime.fromisoformat(str(tr['window_start']).replace('Z', ''))
-        we = datetime.datetime.fromisoformat(str(tr['window_end']).replace('Z', ''))
-        win_hours = max(0.0, (we - ws).total_seconds() / 3600.0)
+        ws, we = _get_transfer_window_datetimes(tr)
+        if ws and we:
+            win_hours = max(0.0, (we - ws).total_seconds() / 3600.0)
     except Exception:
         pass
     if tr.get('actual_activated_at') and tr.get('actual_restored_at'):
         try:
-            act_s = datetime.datetime.fromisoformat(str(tr['actual_activated_at']).replace('Z', ''))
-            act_e = datetime.datetime.fromisoformat(str(tr['actual_restored_at']).replace('Z', ''))
-            act_h = max(0.1, (act_e - act_s).total_seconds() / 3600.0)
-            if win_hours > 0:
-                return round(min(win_hours, act_h), 1)
-            return round(act_h, 1)
+            act_s = _parse_iso_naive(tr['actual_activated_at'])
+            act_e = _parse_iso_naive(tr['actual_restored_at'])
+            if act_s and act_e:
+                act_h = max(0.1, (act_e - act_s).total_seconds() / 3600.0)
+                if win_hours > 0:
+                    return round(min(win_hours, act_h), 1)
+                return round(act_h, 1)
         except Exception:
             pass
     return round(win_hours, 1)
@@ -2273,11 +2308,12 @@ def _calc_transfer_window_hours(tr):
     if tr.get('status') in ('ACTIVE', 'RESTORED') and tr.get('actual_activated_at') and tr.get('actual_restored_at'):
         return _calc_transfer_used_hours(tr)
     try:
-        ws = datetime.datetime.fromisoformat(str(tr['window_start']).replace('Z', ''))
-        we = datetime.datetime.fromisoformat(str(tr['window_end']).replace('Z', ''))
-        return round(max(0.0, (we - ws).total_seconds() / 3600.0), 1)
+        ws, we = _get_transfer_window_datetimes(tr)
+        if ws and we:
+            return round(max(0.0, (we - ws).total_seconds() / 3600.0), 1)
     except Exception:
-        return 0.0
+        pass
+    return 0.0
 
 def _compute_project_apartments_credit(project_number, b_settings=None, all_transfers=None, target_month=None):
     """
@@ -2392,8 +2428,8 @@ def api_tenant_manager_init():
     active_transfers = []
     for tr in raw_active_transfers:
         try:
-            we = datetime.datetime.fromisoformat(str(tr.get('window_end') or '').replace('Z', ''))
-            if we <= now:
+            _, we = _get_transfer_window_datetimes(tr)
+            if we and we <= now:
                 restore_active_transfer(tr, early_cancel=False)
                 continue
         except Exception:
@@ -3611,8 +3647,8 @@ def api_tenant_verify_otp():
 
     if tenant.get('otp_expires_at'):
         try:
-            exp = datetime.datetime.fromisoformat(str(tenant['otp_expires_at']).replace('Z', ''))
-            if get_il_now() > exp:
+            exp = _parse_iso_naive(tenant['otp_expires_at'])
+            if exp and get_il_now() > exp:
                 return jsonify({'success': False, 'message': 'קוד האימות פג תוקף, נא לבקש קוד חדש'})
         except Exception:
             pass
@@ -3901,7 +3937,8 @@ def api_tenant_dashboard():
     if tenant.get('is_demo_viewer') or int(tenant.get('id') or 0) == -1:
         return jsonify(_build_demo_viewer_dashboard_payload(tenant))
 
-    threading.Thread(target=run_scheduler_cycle, args=(25,), daemon=True).start()
+    # הפעלה סינכרונית של סבב התזמון לפני שליפת המונים מהבקר, כך שהזמנה שהגיע זמנה (למשל בשעה 16:00) תופעל מיד!
+    run_scheduler_cycle(0)
 
     p_num = str(tenant['project_number'])
     my_apt = str(tenant['apartment_number'])
@@ -3971,8 +4008,8 @@ def api_tenant_dashboard():
         if str(tr.get('to_apartment')) != my_apt and str(tr.get('from_apartment')) != my_apt:
             continue
         try:
-            we = datetime.datetime.fromisoformat(str(tr.get('window_end') or '').replace('Z', ''))
-            if we <= now:
+            _, we = _get_transfer_window_datetimes(tr)
+            if we and we <= now:
                 restore_active_transfer(tr, early_cancel=False)
                 continue
         except Exception:
