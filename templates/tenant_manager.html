@@ -921,7 +921,11 @@
 
         function applyManagerInitData(data) {
             if (!data || !data.manager) return;
-            currentProjectNumber = data.manager.project_number;
+            const incomingProj = String(data.manager.project_number || '');
+            if (currentProjectNumber && currentProjectNumber !== incomingProj) {
+                liveAptStatus = {};
+            }
+            currentProjectNumber = incomingProj;
             const isStandalone = !!(data.standalone_mode || (data.settings && Number(data.settings.standalone_mode || 0) === 1));
             const modeBadge = isStandalone ? ' [📂 מצב עצמאי ללא בקר]' : '';
             document.getElementById('buildingTitle').textContent = `🏢 ${data.manager.parking_name} (#${currentProjectNumber})${modeBadge}`;
@@ -954,9 +958,9 @@
                 applyManagerLogoPreview(currentLogoData);
             }
 
-            allTenants = data.tenants || [];
-            allShares = data.shares || [];
-            allActiveTransfers = data.active_transfers || [];
+            allTenants = (data.tenants || []).filter(t => !t.project_number || String(t.project_number) === String(currentProjectNumber));
+            allShares = (data.shares || []).filter(s => !s.project_number || String(s.project_number) === String(currentProjectNumber));
+            allActiveTransfers = (data.active_transfers || []).filter(tr => !tr.project_number || String(tr.project_number) === String(currentProjectNumber));
             renderTenantsTable();
             renderManagerSharesAndTransfers();
         }

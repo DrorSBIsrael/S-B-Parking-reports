@@ -1250,24 +1250,36 @@
                 }
             } catch (e) {}
 
-            // בדיקה אם הגענו מקישור מוואטסאפ (עם phone או עם phone + code)
+            // בדיקה אם הגענו מקישור מוואטסאפ (עם phone או עם phone + code + project)
             const params = new URLSearchParams(window.location.search);
             const urlPhone = params.get('phone') || localStorage.getItem('tenant_last_phone') || '';
             const urlCode = params.get('code');
+            const urlProject = params.get('project') || '';
+            if (urlProject) {
+                selectedPortalProject = String(urlProject);
+                selectedPortalTenantId = '';
+                try {
+                    localStorage.setItem('tenant_selected_project', selectedPortalProject);
+                    localStorage.removeItem('tenant_selected_tid');
+                } catch (e) {}
+            }
             if (urlPhone) {
                 document.getElementById('loginPhone').value = urlPhone;
-                fetch(`/api/tenant/building-info?phone=${encodeURIComponent(urlPhone)}`)
-                    .then(r => r.json())
-                    .then(b => {
-                        if (b && b.success) {
-                            if (b.parking_name) document.getElementById('headerBuildingName').textContent = b.parking_name;
-                            if (b.logo_data) {
-                                const logoEl = document.getElementById('portalBuildingLogo');
-                                logoEl.src = b.logo_data;
-                                logoEl.style.display = 'block';
+                if (!currentTenant) {
+                    const projQuery = selectedPortalProject ? `&project=${encodeURIComponent(selectedPortalProject)}` : '';
+                    fetch(`/api/tenant/building-info?phone=${encodeURIComponent(urlPhone)}${projQuery}`)
+                        .then(r => r.json())
+                        .then(b => {
+                            if (b && b.success && !currentTenant) {
+                                if (b.parking_name) document.getElementById('headerBuildingName').textContent = b.parking_name;
+                                if (b.logo_data) {
+                                    const logoEl = document.getElementById('portalBuildingLogo');
+                                    logoEl.src = b.logo_data;
+                                    logoEl.style.display = 'block';
+                                }
                             }
-                        }
-                    }).catch(() => {});
+                        }).catch(() => {});
+                }
             }
             const savedPendingPhone = sessionStorage.getItem('tenant_pending_phone');
             const savedPendingOtp = sessionStorage.getItem('tenant_pending_otp');
@@ -1620,6 +1632,13 @@
                         localStorage.setItem('tenant_selected_project', selectedPortalProject);
                         localStorage.setItem('tenant_selected_tid', selectedPortalTenantId);
                     } catch (e) {}
+                } else {
+                    selectedPortalProject = '';
+                    selectedPortalTenantId = '';
+                    try {
+                        localStorage.removeItem('tenant_selected_project');
+                        localStorage.removeItem('tenant_selected_tid');
+                    } catch (e) {}
                 }
                 const res = await fetch('/api/tenant/send-otp', {
                     method: 'POST',
@@ -1755,7 +1774,17 @@
                         sessionStorage.removeItem('tenant_pending_otp');
                         localStorage.setItem('tenant_last_phone', phone);
                         if (data.auth_token) localStorage.setItem('tenant_auth_token', data.auth_token);
-                        if (data.tenant) localStorage.setItem('tenant_user_data', JSON.stringify(data.tenant));
+                        if (data.tenant) {
+                            localStorage.setItem('tenant_user_data', JSON.stringify(data.tenant));
+                            if (data.tenant.project_number) {
+                                selectedPortalProject = String(data.tenant.project_number);
+                                localStorage.setItem('tenant_selected_project', selectedPortalProject);
+                            }
+                            if (data.tenant.id) {
+                                selectedPortalTenantId = String(data.tenant.id);
+                                localStorage.setItem('tenant_selected_tid', selectedPortalTenantId);
+                            }
+                        }
                     } catch (err) {}
                     // מעבר מיידי למסך הפורטל ללא המתנה לטעינת בקר החניון!
                     if (data.tenant) {
@@ -1796,10 +1825,14 @@
         }
 
         async function logoutTenant() {
+            selectedPortalProject = '';
+            selectedPortalTenantId = '';
             try {
                 localStorage.removeItem('tenant_auth_token');
                 localStorage.removeItem('tenant_user_data');
                 localStorage.removeItem('tenant_cached_dashboard');
+                localStorage.removeItem('tenant_selected_project');
+                localStorage.removeItem('tenant_selected_tid');
             } catch (e) {}
             await fetch('/api/tenant/logout', { method: 'POST' });
             currentTenant = null;
@@ -1859,6 +1892,14 @@
             if (!data || !data.tenant) return;
             currentTenant = data.tenant;
             lastDashboardData = data;
+            if (data.tenant.project_number) {
+                selectedPortalProject = String(data.tenant.project_number);
+                try { localStorage.setItem('tenant_selected_project', selectedPortalProject); } catch (e) {}
+            }
+            if (data.tenant.id) {
+                selectedPortalTenantId = String(data.tenant.id);
+                try { localStorage.setItem('tenant_selected_tid', selectedPortalTenantId); } catch (e) {}
+            }
             document.getElementById('loginSection').style.display = 'none';
             document.getElementById('dashboardSection').style.display = 'block';
             document.getElementById('logoutBtn').style.display = 'block';
@@ -2056,8 +2097,12 @@
                 return;
             }
             spotInput.style.display = 'none';
-            if (!spotInput.value.trim()) {
-                spotInput.value = String(withSpots[0].parking_spot).trim();
+            const validSpots = withSpots.map(s => String(s.parking_spot).trim());
+            const curSelected = spotInput.value.split(',').map(x => x.trim()).filter(x => validSpots.includes(x));
+            if (curSelected.length === 0) {
+                spotInput.value = validSpots[0];
+            } else {
+                spotInput.value = curSelected.join(', ');
             }
             const selectedList = spotInput.value.split(',').map(x => x.trim()).filter(Boolean);
             chipsBox.innerHTML = withSpots.map(s => {
