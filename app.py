@@ -2093,7 +2093,8 @@ def login():
                     if pt_user.get('code_type', '').strip().lower() == 'parking_tour' and validated_password == '342516':
                         email = pt_user['email']
                         session['user_email'] = email
-                        redirect_url = get_user_redirect_url(email)
+                        session['username'] = validated_username
+                        redirect_url = get_user_redirect_url(email, validated_username)
                         return jsonify({
                             'success': True,
                             'redirect': redirect_url
@@ -2163,6 +2164,7 @@ def login():
                     
                     # שמירה ב-session
                     session['pending_email'] = email
+                    session['pending_username'] = validated_username
                     return jsonify({'success': True, 'redirect': '/verify'})
                 else:
                     return jsonify({'success': False, 'message': 'שגיאה בשמירת הקוד'})
@@ -2212,18 +2214,25 @@ def verify_code():
 
         if bypass_otp or verify_code_from_database(email, validated_code):
             session['user_email'] = email
+            pending_uname = session.pop('pending_username', None)
+            if pending_uname:
+                session['username'] = pending_uname
             session.pop('pending_email', None)
             
             # 🆕 קבלת נתוני המשתמש לקביעת ההפניה
             try:
-                user_result = supabase.table('user_parkings').select(
-                    'code_type, access_level, role'
-                ).eq('email', email).execute()
+                q_usr = supabase.table('user_parkings').select('code_type, access_level, role, username')
+                if session.get('username'):
+                    user_result = q_usr.eq('username', session['username']).execute()
+                    if not user_result.data:
+                        user_result = supabase.table('user_parkings').select('code_type, access_level, role, username').eq('email', email).execute()
+                else:
+                    user_result = q_usr.eq('email', email).execute()
                 
                 if user_result.data and len(user_result.data) > 0:
                     user_data = user_result.data[0]
                     # Use central redirect logic
-                    redirect_url = get_user_redirect_url(email)
+                    redirect_url = get_user_redirect_url(email, session.get('username'))
                     print(f" User {email} redirected to: {redirect_url}")
 
                     return jsonify({
@@ -2248,15 +2257,21 @@ def verify_code():
         return jsonify({'success': False, 'message': 'שגיאה במערכת'})
 
 # 🆕 הוסף גם פונקציה לבדיקת הרשאות מוקדמת (אופציונלית)
-def get_user_redirect_url(email):
+def get_user_redirect_url(email, username=None):
     """קבלת URL להפניה לפי סוג המשתמש"""
     try:
         if not supabase:
             return '/dashboard'
             
-        user_result = supabase.table('user_parkings').select(
-            'code_type, access_level, role'
-        ).eq('email', email).execute()
+        user_result = None
+        if username:
+            user_result = supabase.table('user_parkings').select(
+                'code_type, access_level, role'
+            ).eq('username', username).execute()
+        if not user_result or not user_result.data:
+            user_result = supabase.table('user_parkings').select(
+                'code_type, access_level, role'
+            ).eq('email', email).execute()
         
         if user_result.data and len(user_result.data) > 0:
             code_type = user_result.data[0].get('code_type', 'dashboard')

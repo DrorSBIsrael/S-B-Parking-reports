@@ -2096,10 +2096,28 @@ def _get_logged_in_tenant_manager():
     try:
         res = sb.table('user_parkings').select('user_id, username, email, code_type, project_number, parking_name, company_type').eq('email', session['user_email']).execute()
         if res.data:
-            u = res.data[0]
-            ct = str(u.get('code_type') or '').strip().lower().replace('-', '_')
-            if ct in ('tenant_manager', 'master', 'parking_manager'):
-                return u
+            logged_uname = str(session.get('username') or '').strip().lower()
+            logged_proj = str(session.get('selected_project') or '').strip()
+            candidates = []
+            for row in res.data:
+                ct = str(row.get('code_type') or '').strip().lower().replace('-', '_')
+                if ct in ('tenant_manager', 'master', 'parking_manager'):
+                    candidates.append(row)
+            if not candidates:
+                return None
+            if logged_uname:
+                for c in candidates:
+                    if str(c.get('username') or '').strip().lower() == logged_uname:
+                        return c
+            if logged_proj:
+                for c in candidates:
+                    if str(c.get('project_number') or '').strip() == logged_proj:
+                        return c
+            # העדף משתמש מסוג tenant_manager אם קיימים מספר סוגי משתמשים על אותו מייל
+            for c in candidates:
+                if str(c.get('code_type') or '').strip().lower().replace('-', '_') == 'tenant_manager':
+                    return c
+            return candidates[0]
     except Exception as e:
         print(f"Error checking tenant manager session: {e}")
     return None
@@ -3536,12 +3554,16 @@ def api_tenant_verify_otp():
 
     # Clear OTP and store tenant session
     TenantStore.save_otp(tenant['id'], '', '')
+    t_proj = str(tenant['project_number'])
+    b_set = TenantStore.get_building_settings(t_proj, tenant.get('parking_name') or '')
+    resolved_p_name = b_set.get('parking_name') or tenant.get('parking_name') or ''
     session['tenant_user_id'] = tenant['id']
-    session['tenant_project_number'] = str(tenant['project_number'])
+    session['tenant_project_number'] = t_proj
     session['tenant_apartment'] = str(tenant['apartment_number'])
+    session['tenant_phone_number'] = clean_il_phone(tenant.get('phone_number') or phone)
     session['tenant_last_activity'] = time.time()
 
-    auth_token = _create_tenant_mobile_token(tenant['id'], tenant.get('phone_number') or '')
+    auth_token = _create_tenant_mobile_token(tenant['id'], tenant.get('phone_number') or '', t_proj)
     all_for_phone = TenantStore.find_tenants_by_phone(phone)
 
     return jsonify({
@@ -3553,8 +3575,8 @@ def api_tenant_verify_otp():
             'full_name': tenant['full_name'],
             'phone_number': display_il_phone(tenant['phone_number']),
             'apartment_number': tenant['apartment_number'],
-            'project_number': tenant['project_number'],
-            'parking_name': tenant.get('parking_name') or ''
+            'project_number': t_proj,
+            'parking_name': resolved_p_name
         }
     })
 
@@ -3569,19 +3591,25 @@ def api_tenant_switch_parking():
     target_proj = data.get('project_number')
     all_matches = TenantStore.find_tenants_by_phone(cur.get('phone_number'))
     chosen = None
-    if target_tid:
-        chosen = next((m for m in all_matches if str(m.get('id')) == str(target_tid)), None)
+    if target_tid and target_proj:
+        chosen = next((m for m in all_matches if str(m.get('id')) == str(target_tid) and str(m.get('project_number')) == str(target_proj)), None)
     if not chosen and target_proj:
         chosen = next((m for m in all_matches if str(m.get('project_number')) == str(target_proj)), None)
+    if not chosen and target_tid:
+        chosen = next((m for m in all_matches if str(m.get('id')) == str(target_tid)), None)
     if not chosen:
         return jsonify({'success': False, 'message': 'החניון המבוקש לא נמצא עבור מספר הטלפון שלך'}), 404
 
+    c_proj = str(chosen['project_number'])
+    b_set = TenantStore.get_building_settings(c_proj, chosen.get('parking_name') or '')
+    resolved_p_name = b_set.get('parking_name') or chosen.get('parking_name') or ''
     session['tenant_user_id'] = chosen['id']
-    session['tenant_project_number'] = str(chosen['project_number'])
+    session['tenant_project_number'] = c_proj
     session['tenant_apartment'] = str(chosen['apartment_number'])
+    session['tenant_phone_number'] = clean_il_phone(chosen.get('phone_number') or '')
     session['tenant_last_activity'] = time.time()
     session.permanent = True
-    new_token = _create_tenant_mobile_token(chosen['id'], chosen.get('phone_number') or '')
+    new_token = _create_tenant_mobile_token(chosen['id'], chosen.get('phone_number') or '', c_proj)
     return jsonify({
         'success': True,
         'auth_token': new_token,
@@ -3590,89 +3618,121 @@ def api_tenant_switch_parking():
             'full_name': chosen['full_name'],
             'phone_number': display_il_phone(chosen['phone_number']),
             'apartment_number': chosen['apartment_number'],
-            'project_number': chosen['project_number'],
-            'parking_name': chosen.get('parking_name') or ''
+            'project_number': c_proj,
+            'parking_name': resolved_p_name
         }
     })
 
-def _create_tenant_mobile_token(tenant_id, phone_number=''):
+def _create_tenant_mobile_token(tenant_id, phone_number='', project_number=''):
     import hmac, hashlib
     secret = (os.getenv('SECRET_KEY') or 'sb-tenant-mobile-secret-2026').encode('utf-8')
     clean_p = clean_il_phone(phone_number)
-    payload_str = f"{int(tenant_id)}:{clean_p}:{int(time.time())}"
+    proj_s = str(project_number or '').strip()
+    payload_str = f"{int(tenant_id)}:{clean_p}:{proj_s}:{int(time.time())}"
     sig = hmac.new(secret, payload_str.encode('utf-8'), hashlib.sha256).hexdigest()
     return f"{payload_str}:{sig}"
 
 def _verify_tenant_mobile_token(token_str):
     import hmac, hashlib
     if not token_str or ':' not in token_str:
-        return None, None
+        return None, None, None
     parts = str(token_str).strip().split(':')
     secret = (os.getenv('SECRET_KEY') or 'sb-tenant-mobile-secret-2026').encode('utf-8')
     if len(parts) == 3:
         tid_str, ts_str, sig = parts
         expected = hmac.new(secret, f"{tid_str}:{ts_str}".encode('utf-8'), hashlib.sha256).hexdigest()
         if not hmac.compare_digest(sig, expected):
-            return None, None
+            return None, None, None
         try:
-            return int(tid_str), None
+            return int(tid_str), None, None
         except Exception:
-            return None, None
+            return None, None, None
     elif len(parts) == 4:
         tid_str, clean_p, ts_str, sig = parts
         expected = hmac.new(secret, f"{tid_str}:{clean_p}:{ts_str}".encode('utf-8'), hashlib.sha256).hexdigest()
         if not hmac.compare_digest(sig, expected):
-            return None, None
+            return None, None, None
         try:
-            return int(tid_str), clean_p
+            return int(tid_str), clean_p, None
         except Exception:
-            return None, clean_p
-    return None, None
+            return None, clean_p, None
+    elif len(parts) == 5:
+        tid_str, clean_p, proj_s, ts_str, sig = parts
+        expected = hmac.new(secret, f"{tid_str}:{clean_p}:{proj_s}:{ts_str}".encode('utf-8'), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(sig, expected):
+            return None, None, None
+        try:
+            return int(tid_str), clean_p, (proj_s or None)
+        except Exception:
+            return None, clean_p, (proj_s or None)
+    return None, None, None
 
 @tenant_bp.route('/api/tenant/logout', methods=['POST'])
 def api_tenant_logout():
     session.pop('tenant_user_id', None)
     session.pop('tenant_project_number', None)
     session.pop('tenant_apartment', None)
+    session.pop('tenant_phone_number', None)
     return jsonify({'success': True})
 
 def _get_current_tenant():
-    # תמיכה בטוקן קבוע (X-Tenant-Token)חתום криптоגרפית כך שרק בהתקנה הראשונה מתבקש קוד, אך לא ניתן להתחזות עם מספר טלפון ללא חתימה!
-    req_proj = request.headers.get('X-Tenant-Project') or request.args.get('project_number') or session.get('tenant_project_number')
+    # תמיכה בטוקן קבוע (X-Tenant-Token) חתום קריפטוגרפית כך שרק בהתקנה הראשונה מתבקש קוד, אך לא ניתן להתחזות עם מספר טלפון ללא חתימה!
+    hdr_proj = request.headers.get('X-Tenant-Project') or request.args.get('project_number')
+    sess_proj = session.get('tenant_project_number')
     mob_token = request.headers.get('X-Tenant-Token') or request.args.get('auth_token')
     if mob_token:
-        mob_tid, mob_phone = _verify_tenant_mobile_token(mob_token)
+        mob_tid, mob_phone, mob_proj = _verify_tenant_mobile_token(mob_token)
         if mob_tid == -1:
             return _make_demo_viewer_tenant(mob_phone)
+        clean_mob_p = clean_il_phone(mob_phone) if mob_phone else ''
+        # פרויקט היעד: אם הטוקן עצמו חתום עבור פרויקט ספציפי (mob_proj), הוא גובר על כותרות ישנות מהקליינט!
+        effective_proj = mob_proj or hdr_proj or sess_proj
         t = None
         if mob_tid:
-            t = TenantStore.get_tenant_by_id(mob_tid)
-            if t and req_proj and str(req_proj) != 'DEMO' and str(t.get('project_number')) != str(req_proj):
-                alt = TenantStore.find_tenant_by_phone(t.get('phone_number'), req_proj)
-                if alt:
-                    t = alt
-        if not t and mob_phone:
-            # אם ה-ID המקומי ב-SQLite השתנה לאחר אתחול שרת ב-Render, החתימה ב-mob_token מאשרת את mob_phone המאומת!
-            t = TenantStore.find_tenant_by_phone(mob_phone, req_proj if req_proj != 'DEMO' else None)
+            cand = TenantStore.get_tenant_by_id(mob_tid)
+            # ודא שהרשומה לפי ID אכן שייכת למספר הטלפון ולבניין החתומים בטוקן (מונע ערבוב דיירים בין בניינים אם ה-ID המקומי ב-SQLite השתנה!)
+            if cand:
+                cand_p = clean_il_phone(cand.get('phone_number'))
+                cand_proj = str(cand.get('project_number') or '')
+                phone_ok = (not clean_mob_p) or (cand_p == clean_mob_p)
+                proj_ok = (not effective_proj or str(effective_proj) == 'DEMO') or (cand_proj == str(effective_proj))
+                if phone_ok and proj_ok:
+                    t = cand
+                elif phone_ok and effective_proj and str(effective_proj) != 'DEMO':
+                    alt = TenantStore.find_tenant_by_phone(clean_mob_p or cand_p, effective_proj)
+                    if alt:
+                        t = alt
+        if not t and clean_mob_p:
+            # אם ה-ID המקומי ב-SQLite השתנה לאחר אתחול שרת ב-Render, החתימה ב-mob_token מאשרת את mob_phone + effective_proj!
+            t = TenantStore.find_tenant_by_phone(clean_mob_p, effective_proj if effective_proj != 'DEMO' else None)
+            if not t and effective_proj and effective_proj != 'DEMO':
+                t = TenantStore.find_tenant_by_phone(clean_mob_p)
         if t:
             session['tenant_user_id'] = t['id']
             session['tenant_project_number'] = str(t['project_number'])
             session['tenant_apartment'] = str(t['apartment_number'])
+            session['tenant_phone_number'] = clean_il_phone(t.get('phone_number') or clean_mob_p)
             session['tenant_last_activity'] = time.time()
             session.permanent = True
             return t
 
+    req_proj = hdr_proj or sess_proj
     tid = session.get('tenant_user_id')
     if tid == -1:
         return _make_demo_viewer_tenant(session.get('tenant_demo_phone') or '')
     if tid:
         session['tenant_last_activity'] = time.time()
         session.permanent = True
+        sess_phone = clean_il_phone(session.get('tenant_phone_number') or '')
         t = TenantStore.get_tenant_by_id(tid)
+        if t and sess_phone and clean_il_phone(t.get('phone_number')) != sess_phone:
+            t = None
         if t and req_proj and str(req_proj) != 'DEMO' and str(t.get('project_number')) != str(req_proj):
-            alt = TenantStore.find_tenant_by_phone(t.get('phone_number'), req_proj)
+            alt = TenantStore.find_tenant_by_phone(sess_phone or t.get('phone_number'), req_proj)
             if alt:
                 return alt
+        if not t and sess_phone:
+            t = TenantStore.find_tenant_by_phone(sess_phone, req_proj if req_proj != 'DEMO' else None)
         return t
     return None
 
