@@ -3027,8 +3027,12 @@ def api_tenant_manager_cancel_share(share_id):
     if not mgr:
         return jsonify({'success': False, 'message': 'לא מורשה'}), 401
     p_num = str(mgr.get('project_number') or '')
+    active_trs = TenantStore.list_transfers(project_number=p_num, statuses=['SCHEDULED', 'WAITING_FOR_EXIT', 'ACTIVE'])
+    for tr in active_trs:
+        if int(tr.get('share_id') or 0) == int(share_id):
+            restore_active_transfer(tr, early_cancel=True)
     TenantStore.deactivate_share(share_id, p_num)
-    return jsonify({'success': True, 'message': 'שחרור החניה בוטל בהצלחה'})
+    return jsonify({'success': True, 'message': 'שחרור החניה בוטל והמכסות הפעילות הוחזרו בהצלחה'})
 
 @tenant_bp.route('/api/tenant-manager/release-transfer/<int:transfer_id>', methods=['POST'])
 def api_tenant_manager_release_transfer(transfer_id):
@@ -4385,8 +4389,13 @@ def api_tenant_cancel_share(share_id):
         return jsonify({'success': False, 'message': 'לא מחובר'}), 401
     if tenant.get('is_demo_viewer'):
         return jsonify({'success': False, 'demo_viewer': True, 'message': 'מצב צפייה בלבד (הדגמה) — לא ניתן לבטל שחרור חניה בחניון הדגמה.'})
-    TenantStore.deactivate_share(share_id, tenant['project_number'])
-    return jsonify({'success': True, 'message': 'שחרור החניה בוטל'})
+    p_num = str(tenant['project_number'])
+    active_trs = TenantStore.list_transfers(project_number=p_num, statuses=['SCHEDULED', 'WAITING_FOR_EXIT', 'ACTIVE'])
+    for tr in active_trs:
+        if int(tr.get('share_id') or 0) == int(share_id):
+            restore_active_transfer(tr, early_cancel=True)
+    TenantStore.deactivate_share(share_id, p_num)
+    return jsonify({'success': True, 'message': 'שחרור החניה בוטל והמכסה הוחזרה'})
 
 @tenant_bp.route('/api/tenant/claim-spot', methods=['POST'])
 def api_tenant_claim_spot():
