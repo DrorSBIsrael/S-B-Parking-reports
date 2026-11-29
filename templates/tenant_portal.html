@@ -2102,13 +2102,13 @@
             if (curSelected.length === 0) {
                 spotInput.value = validSpots[0];
             } else {
-                spotInput.value = curSelected.join(', ');
+                spotInput.value = curSelected[0];
             }
-            const selectedList = spotInput.value.split(',').map(x => x.trim()).filter(Boolean);
+            const selectedSpot = spotInput.value.trim();
             chipsBox.innerHTML = withSpots.map(s => {
                 const sp = String(s.parking_spot).trim();
                 const nameLbl = s.firstName || s.lastName || ('#' + s.id);
-                const isSel = selectedList.includes(sp);
+                const isSel = (selectedSpot === sp);
                 const btnStyle = isSel
                     ? 'width:100%; padding:11px 14px; font-size:14px; border-radius:10px; border:1.5px solid #334155; background:#e2e8f0; color:#1e293b; font-weight:800; text-align:center;'
                     : 'width:100%; padding:11px 14px; font-size:14px; border-radius:10px; border:1.5px solid #cbd5e1; background:#ffffff; color:#334155; font-weight:700; text-align:center;';
@@ -2116,25 +2116,18 @@
             }).join('');
             const spotsCountEl = document.getElementById('shSpotsCount');
             if (spotsCountEl) {
-                spotsCountEl.value = String(Math.max(1, selectedList.length));
+                spotsCountEl.value = '1';
             }
         }
 
         function selectShareSpotChip(spotVal) {
             const spotInput = document.getElementById('shParkingSpotNumber');
             if (!spotInput) return;
-            const cur = spotInput.value.split(',').map(x => x.trim()).filter(Boolean);
-            let next;
-            if (cur.includes(spotVal)) {
-                next = cur.filter(x => x !== spotVal);
-            } else {
-                next = [...cur, spotVal];
-            }
-            if (next.length === 0) next = [spotVal];
-            spotInput.value = next.join(', ');
+            // בחירת חניה אחרת מבטלת אוטומטית את הבחירה של החניה הקודמת (בחירה יחידה)
+            spotInput.value = String(spotVal || '').trim();
             const spotsCountEl = document.getElementById('shSpotsCount');
             if (spotsCountEl) {
-                spotsCountEl.value = String(Math.max(1, next.length));
+                spotsCountEl.value = '1';
             }
             if (lastDashboardData && lastDashboardData.subscribers) {
                 renderShareSpotChips(lastDashboardData.subscribers);
