@@ -476,12 +476,12 @@
                         <div class="input-group">
                             <label id="i18n_sched_type_lbl">סוג תזמון</label>
                             <select id="shScheduleType" onchange="toggleScheduleType()">
+                                <option value="ONCE" id="i18n_opt_once" selected>📌 תאריך חד-פעמי (שחרור מיידי)</option>
                                 <option value="WEEKLY" id="i18n_opt_weekly">📅 קבוע לפי ימים בשבוע</option>
-                                <option value="ONCE" id="i18n_opt_once">📌 תאריך חד-פעמי</option>
                             </select>
                         </div>
 
-                        <div class="input-group" id="shWeeklyDaysGroup">
+                        <div class="input-group" id="shWeeklyDaysGroup" style="display: none;">
                             <label id="i18n_days_lbl">בחר ימים בשבוע:</label>
                             <div class="days-selector" id="daysSelector">
                                 <div class="day-chip" data-day="0" onclick="this.classList.toggle('selected')">א'</div>
@@ -494,7 +494,7 @@
                             </div>
                         </div>
 
-                        <div id="shOnceDateGroup" style="display: none;">
+                        <div id="shOnceDateGroup">
                             <div style="display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px;">
                                 <div class="input-group" style="min-width: 0;">
                                     <label id="i18n_date_lbl">מתאריך:</label>
@@ -504,6 +504,21 @@
                                     <label id="i18n_end_date_lbl">עד תאריך:</label>
                                     <input type="date" id="shEndDate" onchange="onShareDateOrTimeChange('end_date')">
                                 </div>
+                            </div>
+                        </div>
+
+                        <div class="input-group">
+                            <label id="i18n_publish_mode_lbl">מתי לפרסם את החניה לשכנים?</label>
+                            <input type="hidden" id="shPublishMode" value="IMMEDIATE">
+                            <div style="display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px;">
+                                <button type="button" id="pubModeImmediateBtn" onclick="selectSharePublishMode('IMMEDIATE')"
+                                        style="padding: 10px 8px; border-radius: 10px; border: 1.5px solid #334155; background: #334155; color: #ffffff; font-weight: 800; font-size: 13.5px; cursor: pointer;">
+                                    ⚡ פרסום מיידי
+                                </button>
+                                <button type="button" id="pubModeBefore30Btn" onclick="selectSharePublishMode('BEFORE_30')"
+                                        style="padding: 10px 8px; border-radius: 10px; border: 1.5px solid #cbd5e1; background: #ffffff; color: #334155; font-weight: 700; font-size: 13.5px; cursor: pointer;">
+                                    ⏳ פרסם חצי שעה לפני
+                                </button>
                             </div>
                         </div>
 
@@ -1558,6 +1573,26 @@
             return `<span dir="ltr">${start} – ${end}</span>${nextDayNote}`;
         }
 
+        function selectSharePublishMode(mode) {
+            const m = (mode === 'BEFORE_30') ? 'BEFORE_30' : 'IMMEDIATE';
+            const hid = document.getElementById('shPublishMode');
+            if (hid) hid.value = m;
+            const bImm = document.getElementById('pubModeImmediateBtn');
+            const b30 = document.getElementById('pubModeBefore30Btn');
+            if (bImm) {
+                bImm.style.background = (m === 'IMMEDIATE') ? '#334155' : '#ffffff';
+                bImm.style.color = (m === 'IMMEDIATE') ? '#ffffff' : '#334155';
+                bImm.style.borderColor = (m === 'IMMEDIATE') ? '#334155' : '#cbd5e1';
+                bImm.style.fontWeight = (m === 'IMMEDIATE') ? '800' : '700';
+            }
+            if (b30) {
+                b30.style.background = (m === 'BEFORE_30') ? '#334155' : '#ffffff';
+                b30.style.color = (m === 'BEFORE_30') ? '#ffffff' : '#334155';
+                b30.style.borderColor = (m === 'BEFORE_30') ? '#334155' : '#cbd5e1';
+                b30.style.fontWeight = (m === 'BEFORE_30') ? '800' : '700';
+            }
+        }
+
         function toggleScheduleType() {
             const st = document.getElementById('shScheduleType').value;
             document.getElementById('shWeeklyDaysGroup').style.display = (st === 'WEEKLY') ? 'block' : 'none';
@@ -2211,10 +2246,15 @@
             const nowMs = Date.now();
             const openSlots = (slots || []).filter(s => {
                 if (s.is_mine || s.spots_remaining <= 0) return false;
+                if (currentTenant && String(s.owner_apartment) === String(currentTenant.apartment_number)) return false;
                 const endD = s.end_date || s.booking_date;
                 if (endD && s.end_time) {
                     const expTs = new Date(`${endD}T${s.end_time}:00`).getTime();
                     if (!isNaN(expTs) && expTs <= nowMs) return false;
+                }
+                if (String(s.publish_mode || 'IMMEDIATE').toUpperCase() === 'BEFORE_30' && s.booking_date && s.start_time) {
+                    const startTs = new Date(`${s.booking_date}T${s.start_time}:00`).getTime();
+                    if (!isNaN(startTs) && nowMs < (startTs - 30 * 60 * 1000)) return false;
                 }
                 return true;
             });
@@ -2314,6 +2354,7 @@
             const schedule_type = document.getElementById('shScheduleType').value;
             const specific_date = document.getElementById('shSpecificDate').value;
             const end_date = document.getElementById('shEndDate') ? document.getElementById('shEndDate').value : specific_date;
+            const publish_mode = document.getElementById('shPublishMode') ? document.getElementById('shPublishMode').value : 'IMMEDIATE';
             const start_time = document.getElementById('shStartTime').value;
             const end_time = document.getElementById('shEndTime').value;
 
@@ -2341,6 +2382,7 @@
                         days_of_week: selectedDays,
                         specific_date,
                         end_date,
+                        publish_mode,
                         start_time,
                         end_time
                     })
@@ -2383,12 +2425,15 @@
                 const targetDesc = (sh.share_target_type === 'APT')
                     ? `<span class="badge badge-green">לדירה ${sh.target_apartment} בלבד</span>`
                     : `<span class="badge badge-purple">לפול הכללי</span>`;
+                const pubModeDesc = (String(sh.publish_mode || 'IMMEDIATE').toUpperCase() === 'BEFORE_30')
+                    ? ` <span class="badge badge-yellow">⏳ מפורסם 30 דק׳ לפני</span>`
+                    : ` <span class="badge badge-blue">⚡ פרסום מיידי</span>`;
                 const spotPart = sh.parking_spot_number ? `<span class="badge badge-blue">🅿️ חניה: ${sh.parking_spot_number}</span> | ` : '';
 
                 return `
                     <div class="slot-item">
                         <div>
-                            <div>${spotPart}<strong>${sh.spots_offered} חניה/ות</strong> | ${targetDesc}</div>
+                            <div>${spotPart}<strong>${sh.spots_offered} חניה/ות</strong> | ${targetDesc}${pubModeDesc}</div>
                             <div style="font-size:13px; color:#475569; margin-top:4px;">${schedDesc}</div>
                             <div style="font-size:13px; color:#64748b;">🕒 שעות: <strong>${formatHoursDisplay(sh.start_time, sh.end_time, sh.specific_date, sh.end_date)}</strong></div>
                         </div>
