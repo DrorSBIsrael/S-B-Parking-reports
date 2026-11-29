@@ -412,6 +412,12 @@
                     <div id="myActiveBookingsList"></div>
                 </div>
 
+                <!-- החניות ששחררתי מדירתי (מוצג תמיד לדייר ששחרר מיד עם השחרור כדי שיוכל לראות ולבטל) -->
+                <div class="card" id="poolMySharesCard" style="display: none; border: 1.5px solid #cbd5e1; background: #f8fafc;">
+                    <h3 class="card-title">📋 החניות המשוחררות של הדירה שלי</h3>
+                    <div id="poolMySharesList"></div>
+                </div>
+
                 <!-- חניות פנויות לתפיסה -->
                 <div class="card">
                     <div class="card-title">
@@ -424,6 +430,13 @@
 
             <!-- לשונית ג': שחרור חניה של הדירה שלי -->
             <div id="ptab-share" style="display: none;">
+                <div class="card">
+                    <div class="card-title">
+                        <span id="i18n_my_shares_title">📋 השחרורים הפעילים של הדירה שלי</span>
+                        <button onclick="loadDashboard()" style="background:none; border:none; color:#334155; font-weight:700; cursor:pointer; font-size:13px;">🔄 רענן</button>
+                    </div>
+                    <div id="mySharesList"></div>
+                </div>
                 <div id="zeroSpotShareNotice" class="card" style="display: none; background: #fff1f2; border: 1.5px solid #fecdd3;">
                     <div style="font-size: 15px; font-weight: 800; color: #9f1239; margin-bottom: 6px;">
                         🚫 לדירתך לא משויכת חניה קבועה לשחרור (0 חניות)
@@ -542,13 +555,9 @@
                         </div>
                         <div id="shOvernightHint" style="display: none; margin-top: -6px; margin-bottom: 12px; padding: 8px 12px; border-radius: 8px; background: #eff6ff; border: 1px solid #93c5fd; font-size: 12.5px; font-weight: 700; color: #1e3a8a;"></div>
 
+                        <div id="shInlineAlert" class="alert" style="display:none; margin-bottom:10px;"></div>
                         <button type="submit" id="i18n_publish_btn" class="btn btn-primary">✅ פרסם ושחרר חניה</button>
                     </form>
-                </div>
-
-                <div class="card">
-                    <h3 class="card-title" id="i18n_my_shares_title">📋 השחרורים הפעילים של הדירה שלי</h3>
-                    <div id="mySharesList"></div>
                 </div>
             </div>
 
@@ -1320,7 +1329,16 @@
             el.className = `alert alert-${type}`;
             el.textContent = msg;
             el.style.display = 'block';
-            setTimeout(() => { el.style.display = 'none'; }, 5000);
+            const shInline = document.getElementById('shInlineAlert');
+            if (shInline) {
+                shInline.className = `alert alert-${type}`;
+                shInline.textContent = msg;
+                shInline.style.display = 'block';
+            }
+            setTimeout(() => {
+                el.style.display = 'none';
+                if (shInline) shInline.style.display = 'none';
+            }, 6000);
         }
 
         function switchPortalTab(tab, btnEl) {
@@ -2444,14 +2462,27 @@
             }
         }
 
+        function calcBefore30PublishTimeStr(startTimeStr) {
+            if (!startTimeStr || !startTimeStr.includes(':')) return '';
+            const parts = startTimeStr.split(':');
+            const totalMins = (parseInt(parts[0], 10) * 60 + parseInt(parts[1], 10) - 30 + 1440) % 1440;
+            const hh = String(Math.floor(totalMins / 60)).padStart(2, '0');
+            const mm = String(totalMins % 60).padStart(2, '0');
+            return `${hh}:${mm}`;
+        }
+
         function renderMyShares(shares) {
             const container = document.getElementById('mySharesList');
+            const poolCard = document.getElementById('poolMySharesCard');
+            const poolList = document.getElementById('poolMySharesList');
             const activeShares = (shares || []).filter(sh => !isBookingOrShareExpired(sh));
             if (activeShares.length === 0) {
                 container.innerHTML = '<p style="text-align:center; color:#64748b; padding:12px;">אין לך כרגע שחרורי חניה פעילים.</p>';
+                if (poolCard) poolCard.style.display = 'none';
+                if (poolList) poolList.innerHTML = '';
                 return;
             }
-            container.innerHTML = activeShares.map(sh => {
+            const html = activeShares.map(sh => {
                 let schedDesc = '';
                 if (sh.schedule_type === 'ONCE') {
                     const endDPart = (sh.end_date && sh.end_date !== sh.specific_date) ? ` עד ${sh.end_date}` : '';
@@ -2463,8 +2494,10 @@
                 const targetDesc = (sh.share_target_type === 'APT')
                     ? `<span class="badge badge-green">לדירה ${sh.target_apartment} בלבד</span>`
                     : `<span class="badge badge-purple">לפול הכללי</span>`;
-                const pubModeDesc = (String(sh.publish_mode || 'IMMEDIATE').toUpperCase() === 'BEFORE_30')
-                    ? ` <span class="badge badge-yellow">⏳ מפורסם 30 דק׳ לפני</span>`
+                const isBefore30 = (String(sh.publish_mode || 'IMMEDIATE').toUpperCase() === 'BEFORE_30');
+                const pubAtStr = isBefore30 ? calcBefore30PublishTimeStr(sh.start_time) : '';
+                const pubModeDesc = isBefore30
+                    ? ` <span class="badge badge-yellow">⏳ מפורסם לשכנים ב-${pubAtStr} (30 דק׳ לפני)</span>`
                     : ` <span class="badge badge-blue">⚡ פרסום מיידי</span>`;
                 const spotPart = sh.parking_spot_number ? `<span class="badge badge-blue">🅿️ חניה: ${sh.parking_spot_number}</span> | ` : '';
 
@@ -2481,6 +2514,11 @@
                     </div>
                 `;
             }).join('');
+            container.innerHTML = html;
+            if (poolCard && poolList) {
+                poolList.innerHTML = html;
+                poolCard.style.display = 'block';
+            }
         }
 
         async function cancelShare(shareId) {
