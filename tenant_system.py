@@ -150,6 +150,7 @@ def _init_sqlite():
             "ALTER TABLE tenant_building_settings ADD COLUMN credit_enforce_active INTEGER DEFAULT 1",
             "ALTER TABLE tenant_spot_shares ADD COLUMN parking_spot_number TEXT",
             "ALTER TABLE tenant_spot_shares ADD COLUMN end_date TEXT",
+            "ALTER TABLE tenant_spot_shares ADD COLUMN publish_mode TEXT DEFAULT 'IMMEDIATE'",
             "ALTER TABLE tenant_quota_transfers ADD COLUMN parking_spot_number TEXT",
             "ALTER TABLE tenant_quota_transfers ADD COLUMN end_date TEXT",
             "ALTER TABLE tenant_quota_transfers ADD COLUMN notified_waiting_exit INTEGER DEFAULT 0",
@@ -728,10 +729,17 @@ class TenantStore:
                             d['parking_spot_number'] = local_map[int(d['id'])].get('parking_spot_number') or ''
                         if not d.get('end_date') and int(d['id']) in local_map:
                             d['end_date'] = local_map[int(d['id'])].get('end_date') or ''
+                        if not d.get('publish_mode') and int(d['id']) in local_map:
+                            d['publish_mode'] = local_map[int(d['id'])].get('publish_mode') or 'IMMEDIATE'
+                        elif not d.get('publish_mode'):
+                            d['publish_mode'] = 'IMMEDIATE'
                         out.append(d)
                     return out
             except Exception as _sbe:
                 _trip_sb_circuit_if_missing(_sbe)
+        for lr in local_rows:
+            if not lr.get('publish_mode'):
+                lr['publish_mode'] = 'IMMEDIATE'
         return local_rows
 
     @staticmethod
@@ -739,6 +747,9 @@ class TenantStore:
         now_iso = get_il_now().isoformat()
         spot_no = str(data.get('parking_spot_number') or '').strip()
         end_date_val = str(data.get('end_date') or '').strip() or None
+        pub_mode = str(data.get('publish_mode') or 'IMMEDIATE').strip().upper()
+        if pub_mode not in ('IMMEDIATE', 'BEFORE_30'):
+            pub_mode = 'IMMEDIATE'
         payload = {
             'project_number': str(data['project_number']),
             'owner_tenant_id': int(data.get('owner_tenant_id') or 0),
@@ -752,6 +763,7 @@ class TenantStore:
             'days_of_week': str(data.get('days_of_week') or ''),
             'specific_date': str(data.get('specific_date') or '') or None,
             'end_date': end_date_val,
+            'publish_mode': pub_mode,
             'start_time': data['start_time'],
             'end_time': data['end_time'],
             'is_active': True,
@@ -765,7 +777,7 @@ class TenantStore:
                     payload['id'] = res.data[0].get('id')
             except Exception as _sbe:
                 try:
-                    base_payload = {k: v for k, v in payload.items() if k not in ('parking_spot_number', 'end_date')}
+                    base_payload = {k: v for k, v in payload.items() if k not in ('parking_spot_number', 'end_date', 'publish_mode')}
                     res = sb.table('tenant_spot_shares').insert(base_payload).execute()
                     if res.data:
                         payload['id'] = res.data[0].get('id')
@@ -777,11 +789,11 @@ class TenantStore:
             cur.execute("""
                 INSERT INTO tenant_spot_shares
                 (project_number, owner_tenant_id, owner_name, owner_apartment, spots_offered, parking_spot_number, share_target_type, target_apartment,
-                 schedule_type, days_of_week, specific_date, end_date, start_time, end_time, is_active, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+                 schedule_type, days_of_week, specific_date, end_date, publish_mode, start_time, end_time, is_active, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
             """, (payload['project_number'], payload['owner_tenant_id'], payload['owner_name'], payload['owner_apartment'],
                   payload['spots_offered'], spot_no, payload['share_target_type'], payload['target_apartment'],
-                  payload['schedule_type'], payload['days_of_week'], payload['specific_date'], end_date_val,
+                  payload['schedule_type'], payload['days_of_week'], payload['specific_date'], end_date_val, pub_mode,
                   payload['start_time'], payload['end_time'], now_iso))
             if 'id' not in payload or not payload['id']:
                 payload['id'] = cur.lastrowid
@@ -3694,8 +3706,12 @@ def _compute_available_slots_for_tenant(project_number, my_apt, days_ahead=7):
             target_type = sh.get('share_target_type', 'POOL')
             target_apt = str(sh.get('target_apartment') or '').strip()
 
+            # חניה שהדירה שלי שחררה לא תופיע ברשימת החניות הפנויות של הדירה שלי (רק לדירות אחרות; אני רואה ומבטל אותה בלשונית "שחרור" תחת השחרורים הפעילים שלי)
+            if owner_apt == str(my_apt):
+                continue
+
             # אם שוחרר לדירה ספציפית אחרת - דלג
-            if target_type == 'APT' and target_apt != str(my_apt) and owner_apt != str(my_apt):
+            if target_type == 'APT' and target_apt != str(my_apt):
                 continue
 
             sched_type = sh.get('schedule_type', 'WEEKLY')
@@ -3714,6 +3730,10 @@ def _compute_available_slots_for_tenant(project_number, my_apt, days_ahead=7):
                 # חניה שפג תוקפה (זמן הסיום עבר) לא תופיע ברשימה!
                 if end_dt <= now:
                     continue
+                # אם הוגדר פרסום חצי שעה לפני (BEFORE_30): החניה תופיע בפנויות רק החל מ-30 דקות לפני שעת ההתחלה!
+                pub_mode = str(sh.get('publish_mode') or 'IMMEDIATE').strip().upper()
+                if pub_mode == 'BEFORE_30' and now < (start_dt - timedelta(minutes=30)):
+                    continue
                 win_hours = round(max(0.0, (end_dt - start_dt).total_seconds() / 3600.0), 1)
             except Exception:
                 continue
@@ -3731,8 +3751,9 @@ def _compute_available_slots_for_tenant(project_number, my_apt, days_ahead=7):
                 'parking_spot_number': sh.get('parking_spot_number') or '',
                 'share_target_type': target_type,
                 'target_apartment': target_apt,
+                'publish_mode': pub_mode,
                 'is_for_me_specifically': (target_type == 'APT' and target_apt == str(my_apt)),
-                'is_mine': (owner_apt == str(my_apt)),
+                'is_mine': False,
                 'booking_date': d_str,
                 'end_date': end_d_str,
                 'start_time': sh['start_time'],
@@ -3932,6 +3953,117 @@ def api_tenant_update_plates():
 
     return jsonify(res)
 
+def _share_daily_time_intervals(start_time_str, end_time_str):
+    """מחזיר רשימת מקטעי דקות ביממה (0..1440) להשוואת חפיפת שעות (כולל מעבר חצות)."""
+    def _to_mins(t_str):
+        parts = str(t_str or '00:00').strip().split(':')
+        return int(parts[0]) * 60 + int(parts[1])
+    s_m = _to_mins(start_time_str)
+    e_m = _to_mins(end_time_str)
+    if e_m > s_m:
+        return [(s_m, e_m)]
+    # מעבר חצות (למשל 22:00 עד 07:00)
+    return [(s_m, 1440), (0, e_m)]
+
+def _intervals_overlap(ints_a, ints_b):
+    for a1, a2 in ints_a:
+        for b1, b2 in ints_b:
+            if max(a1, b1) < min(a2, b2):
+                return True
+    return False
+
+def _check_apartment_share_overlap(existing_shares, owner_apt, max_allowed_spots, new_share_data, now=None):
+    """
+    בודק האם שחרור החניה החדש חופף בזמנים לשחרור חניה פעיל אחר של אותה דירה:
+    - אם מדובר באותו מספר חניה ספציפי (למשל '28ג'), או שסך החניות המשוחררות במקביל בחלון החופף עובר את מכסת החניות של הדירה (max_allowed_spots),
+      חוסם את השחרור הכפול ומחזיר (True, error_message).
+    """
+    if now is None:
+        now = get_il_now()
+    apt_str = str(owner_apt).strip()
+    my_active = [
+        sh for sh in existing_shares
+        if str(sh.get('owner_apartment') or '').strip() == apt_str and not _is_share_expired(sh, now)
+    ]
+    if not my_active:
+        return False, ''
+
+    new_sched = str(new_share_data.get('schedule_type') or 'ONCE').upper()
+    new_start_t = str(new_share_data.get('start_time') or '08:00').strip()
+    new_end_t = str(new_share_data.get('end_time') or '17:00').strip()
+    new_spots_cnt = int(new_share_data.get('spots_offered') or 1)
+    new_spot_nums = {x.strip() for x in str(new_share_data.get('parking_spot_number') or '').split(',') if x.strip()}
+
+    if new_sched == 'ONCE':
+        new_s_dt, new_e_dt, _ = _resolve_share_window_for_date(new_share_data, str(new_share_data.get('specific_date')))
+    else:
+        new_days = {x.strip() for x in str(new_share_data.get('days_of_week') or '').split(',') if x.strip() != ''}
+        new_ints = _share_daily_time_intervals(new_start_t, new_end_t)
+
+    overlapping_shares = []
+    for ex in my_active:
+        ex_sched = str(ex.get('schedule_type') or 'WEEKLY').upper()
+        ex_start_t = str(ex.get('start_time') or '08:00').strip()
+        ex_end_t = str(ex.get('end_time') or '17:00').strip()
+        is_time_overlapping = False
+
+        if new_sched == 'ONCE' and ex_sched == 'ONCE':
+            try:
+                ex_s_dt, ex_e_dt, _ = _resolve_share_window_for_date(ex, str(ex.get('specific_date')))
+                if max(new_s_dt, ex_s_dt) < min(new_e_dt, ex_e_dt):
+                    is_time_overlapping = True
+            except Exception:
+                pass
+        elif new_sched == 'WEEKLY' and ex_sched == 'WEEKLY':
+            ex_days = {x.strip() for x in str(ex.get('days_of_week') or '').split(',') if x.strip() != ''}
+            if new_days & ex_days:
+                ex_ints = _share_daily_time_intervals(ex_start_t, ex_end_t)
+                if _intervals_overlap(new_ints, ex_ints):
+                    is_time_overlapping = True
+        else:
+            # אחד ONCE ואחד WEEKLY: בדוק אם תאריך ה-ONCE נופל על אחד מימי השבוע של ה-WEEKLY ובאותן שעות
+            once_sh = new_share_data if new_sched == 'ONCE' else ex
+            weekly_sh = ex if new_sched == 'ONCE' else new_share_data
+            try:
+                once_s_dt, once_e_dt, _ = _resolve_share_window_for_date(once_sh, str(once_sh.get('specific_date')))
+                w_days = {x.strip() for x in str(weekly_sh.get('days_of_week') or '').split(',') if x.strip() != ''}
+                cur_d = once_s_dt.date() - timedelta(days=1)
+                end_d = once_e_dt.date()
+                while cur_d <= end_d:
+                    il_wd = str((cur_d.weekday() + 1) % 7)
+                    if il_wd in w_days:
+                        d_str = cur_d.strftime('%Y-%m-%d')
+                        if not (weekly_sh.get('end_date') and str(weekly_sh.get('end_date')).strip() < d_str):
+                            w_s_dt, w_e_dt, _ = _resolve_share_window_for_date(weekly_sh, d_str)
+                            if max(once_s_dt, w_s_dt) < min(once_e_dt, w_e_dt):
+                                is_time_overlapping = True
+                                break
+                    cur_d += timedelta(days=1)
+            except Exception:
+                pass
+
+        if is_time_overlapping:
+            overlapping_shares.append(ex)
+
+    if not overlapping_shares:
+        return False, ''
+
+    # 1. אם נבחר מספר חניה ספציפי שכבר משוחרר בחלון הזמן החופף -> חסום מיד!
+    for ex in overlapping_shares:
+        ex_spot_nums = {x.strip() for x in str(ex.get('parking_spot_number') or '').split(',') if x.strip()}
+        common_spots = new_spot_nums & ex_spot_nums
+        if common_spots:
+            sp_disp = ', '.join(sorted(common_spots))
+            return True, f'חניה {sp_disp} כבר משוחררת בחלון זמן חופף ({ex.get("start_time")} עד {ex.get("end_time")}). לא ניתן לשחרר את אותה חניה פעמיים באותם זמנים — ניתן לבטל תחילה את השחרור הקיים ברשימת השחרורים הפעילים למטה.'
+
+    # 2. בדיקה שסך החניות המשוחררות במקביל אינו עולה על כמות החניות של הדירה
+    already_offered = sum(int(ex.get('spots_offered') or 1) for ex in overlapping_shares)
+    if already_offered + new_spots_cnt > max_allowed_spots:
+        ex0 = overlapping_shares[0]
+        return True, f'כבר שחררת חניה בחלון זמן חופף ({ex0.get("start_time")} עד {ex0.get("end_time")}). לא ניתן לשחרר חניה פעמיים באותם זמנים מעבר למכסת החניות של דירתך ({max_allowed_spots}) — באפשרותך לבטל את השחרור הקיים ברשימת השחרורים הפעילים למטה.'
+
+    return False, ''
+
 @tenant_bp.route('/api/tenant/share-spot', methods=['POST'])
 def api_tenant_share_spot():
     tenant = _get_current_tenant()
@@ -3947,10 +4079,13 @@ def api_tenant_share_spot():
     parking_spot_number = str(data.get('parking_spot_number') or '').strip()
     share_target_type = data.get('share_target_type', 'POOL')
     target_apartment = str(data.get('target_apartment') or '').strip()
-    schedule_type = data.get('schedule_type', 'WEEKLY')
+    schedule_type = data.get('schedule_type', 'ONCE')
     days_of_week = data.get('days_of_week', '')
     specific_date = str(data.get('specific_date') or '').strip()
     end_date = str(data.get('end_date') or '').strip()
+    publish_mode = str(data.get('publish_mode') or 'IMMEDIATE').strip().upper()
+    if publish_mode not in ('IMMEDIATE', 'BEFORE_30'):
+        publish_mode = 'IMMEDIATE'
 
     raw_t_base = tenant.get('base_max_counter')
     max_allowed_spots = 1 if raw_t_base is None else int(raw_t_base)
@@ -4007,24 +4142,26 @@ def api_tenant_share_spot():
         owner_disp_name = f"{owner_disp_name} ({family_name})"
 
     with _action_dedup_lock:
-        # מניעת שחרור כפול של אותה חניה בלחיצה כפולה
+        # בדיקת מניעת שחרור חניה פעמיים באותם זמנים (חפיפת שעות/תאריכים לאותה חניה או מעבר למכסת החניות של הדירה)
         existing_shares = TenantStore.list_shares(tenant['project_number'], active_only=True)
-        for ex_sh in existing_shares:
-            if (
-                str(ex_sh.get('owner_apartment')) == str(tenant['apartment_number'])
-                and str(ex_sh.get('schedule_type') or 'WEEKLY') == str(schedule_type)
-                and str(ex_sh.get('start_time') or '') == str(start_time)
-                and str(ex_sh.get('end_time') or '') == str(end_time)
-                and str(ex_sh.get('share_target_type') or 'POOL') == str(share_target_type)
-                and str(ex_sh.get('target_apartment') or '') == (str(target_apartment) if share_target_type == 'APT' else '')
-                and str(ex_sh.get('parking_spot_number') or '').strip() == str(parking_spot_number).strip()
-            ):
-                if schedule_type == 'ONCE' and str(ex_sh.get('specific_date') or '') == str(specific_date) and str(ex_sh.get('end_date') or specific_date) == str(end_date or specific_date):
-                    spot_confirm = f" (חניה: {parking_spot_number})" if parking_spot_number else ""
-                    return jsonify({'success': True, 'deduplicated': True, 'message': f'הגדרת שחרור החניה{spot_confirm} נשמרה בהצלחה!', 'share': ex_sh})
-                if schedule_type == 'WEEKLY' and str(ex_sh.get('days_of_week') or '') == str(days_of_week):
-                    spot_confirm = f" (חניה: {parking_spot_number})" if parking_spot_number else ""
-                    return jsonify({'success': True, 'deduplicated': True, 'message': f'הגדרת שחרור החניה{spot_confirm} נשמרה בהצלחה!', 'share': ex_sh})
+        candidate_share = {
+            'schedule_type': schedule_type,
+            'days_of_week': days_of_week,
+            'specific_date': specific_date,
+            'end_date': end_date,
+            'start_time': start_time,
+            'end_time': end_time,
+            'spots_offered': spots_offered,
+            'parking_spot_number': parking_spot_number
+        }
+        has_overlap, overlap_msg = _check_apartment_share_overlap(
+            existing_shares,
+            tenant['apartment_number'],
+            max_allowed_spots,
+            candidate_share
+        )
+        if has_overlap:
+            return jsonify({'success': False, 'message': overlap_msg})
 
         created = TenantStore.create_share({
             'project_number': tenant['project_number'],
@@ -4039,6 +4176,7 @@ def api_tenant_share_spot():
             'days_of_week': days_of_week,
             'specific_date': specific_date,
             'end_date': end_date,
+            'publish_mode': publish_mode,
             'start_time': start_time,
             'end_time': end_time
         })
@@ -4228,6 +4366,10 @@ def api_tenant_claim_spot():
 
         if w_end_dt <= now:
             return jsonify({'success': False, 'message': 'חלון הזמן של חניה זו כבר הסתיים (פג תוקף)'})
+
+        pub_mode = str(share.get('publish_mode') or 'IMMEDIATE').strip().upper()
+        if pub_mode == 'BEFORE_30' and now < (w_start_dt - timedelta(minutes=30)):
+            return jsonify({'success': False, 'message': 'חניה זו מוגדרת לפרסום 30 דקות לפני שעת ההתחלה וטרם נפתחה לתפיסה'})
 
         requested_hours = round(max(0.1, (w_end_dt - w_start_dt).total_seconds() / 3600.0), 1)
 
