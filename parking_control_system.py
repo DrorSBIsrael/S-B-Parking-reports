@@ -4257,21 +4257,46 @@ def api_control_update_subscriber():
                     el = ET.SubElement(root, f'{{{ns_uri}}}{tag_k}')
                 el.text = clean_v if clean_v else ' '
 
-        # Update Validity dates
+        # Update Validity dates (update BOTH <consumer>/<xValidFrom|xValidUntil> and <identification>/<validFrom|validUntil>)
+        def _format_sb_date(date_ymd, existing_val="", is_end=False):
+            ymd = str(date_ymd or "").strip()[:10]
+            if not ymd or len(ymd) < 10:
+                return existing_val
+            ex = str(existing_val or "").strip()
+            if "T" in ex:
+                # Preserve time + timezone suffix if present (e.g. T23:59:59+02:00 or T23:59:59)
+                suffix = ex[10:]
+                return ymd + suffix
+            if len(ex) > 10 and (ex[10] in ("+", "-") or ex.endswith("Z")):
+                return ymd + ex[10:]
+            return f"{ymd}+02:00"
+
+        consumer_el = root.find('.//ns:consumer', ns)
         ident_el = root.find('.//ns:identification', ns)
-        if ident_el is not None:
-            if data.get('valid_from'):
-                vf_str = str(data['valid_from']).strip()[:10] + "T00:00:00"
+
+        if data.get('valid_from'):
+            vf_ymd = str(data['valid_from']).strip()[:10]
+            if consumer_el is not None:
+                xvf_el = consumer_el.find('ns:xValidFrom', ns)
+                if xvf_el is not None:
+                    xvf_el.text = _format_sb_date(vf_ymd, xvf_el.text, is_end=False)
+            if ident_el is not None:
                 vf_el = ident_el.find('ns:validFrom', ns)
                 if vf_el is None:
                     vf_el = ET.SubElement(ident_el, f'{{{ns_uri}}}validFrom')
-                vf_el.text = vf_str
-            if data.get('valid_until'):
-                vu_str = str(data['valid_until']).strip()[:10] + "T23:59:59"
+                vf_el.text = _format_sb_date(vf_ymd, vf_el.text, is_end=False)
+
+        if data.get('valid_until'):
+            vu_ymd = str(data['valid_until']).strip()[:10]
+            if consumer_el is not None:
+                xvu_el = consumer_el.find('ns:xValidUntil', ns)
+                if xvu_el is not None:
+                    xvu_el.text = _format_sb_date(vu_ymd, xvu_el.text, is_end=True)
+            if ident_el is not None:
                 vu_el = ident_el.find('ns:validUntil', ns)
                 if vu_el is None:
                     vu_el = ET.SubElement(ident_el, f'{{{ns_uri}}}validUntil')
-                vu_el.text = vu_str
+                vu_el.text = _format_sb_date(vu_ymd, vu_el.text, is_end=True)
 
         # Update Memo & MatchCode
         if 'memo' in data:
@@ -4291,15 +4316,38 @@ def api_control_update_subscriber():
             port,
             f"/CustomerMediaWebService/consumers/{comp_id}/detail",
             data=xml_payload,
-            headers={"Accept": "application/xml", "Content-Type": "application/xml; charset=utf-8"},
+            headers={"Accept": "application/xml", "Content-Type": "application/xml"},
             timeout=10
         )
 
         ok = put_res["status"] in (200, 201, 202, 204)
+        err_detail_msg = ""
+        if not ok:
+            raw_err = ""
+            try:
+                raw_err = put_res["data"].decode("utf-8", errors="replace") if put_res.get("data") else ""
+            except Exception:
+                raw_err = ""
+            if "30001" in raw_err or "valid" in raw_err.lower():
+                contract_max_vu = ""
+                try:
+                    c_res = make_sb_request("GET", ip, port, f"/CustomerMediaWebService/contracts/{contract_id}/detail", headers={"Accept": "application/xml"}, timeout=5)
+                    if c_res["status"] == 200 and c_res["data"]:
+                        c_xml = re.sub(r'\sxmlns="[^"]+"', '', c_res["data"].decode("utf-8", errors="replace"))
+                        c_root = ET.fromstring(c_xml)
+                        contract_max_vu = (c_root.findtext("xValidUntil") or c_root.findtext(".//contract/xValidUntil") or "").strip()[:10]
+                except Exception:
+                    pass
+                if contract_max_vu:
+                    err_detail_msg = f"⚠️ תאריך הסיום שנבחר חורג מתוקף חוזה החברה (תוקף החוזה עד {contract_max_vu})"
+                else:
+                    err_detail_msg = "⚠️ תאריך התוקף שנבחר חורג מתוקף חוזה החברה בבקר"
+
         # If subscriber was present and manager did NOT ask to reset presence (want_present is not False), re-book entry in the exact same facility
         if ok and was_present and want_present is not False:
             add_park_transaction(ip, port, comp_id, "entry", last_entry_dev, cell=last_comp_id, facility_id=last_fac_id)
 
+        vu_audit = str(data.get('valid_until') or '').strip()[:10]
         record_local_audit_event(
             project_number=proj,
             parking_name=p_name,
@@ -4307,13 +4355,13 @@ def api_control_update_subscriber():
             action_type="SUBSCRIBER_UPDATE",
             unit=f"חברה {contract_id} / מנוי {subscriber_id}",
             plate=new_lpn1,
-            reason=f"עדכון מנוי {comp_id}: {data.get('first_name', '')} {data.get('last_name', '')} | רכבים: {new_lpn1}, {new_lpn2}, {new_lpn3}",
+            reason=f"עדכון מנוי {comp_id}: {data.get('first_name', '')} {data.get('last_name', '')} | רכבים: {new_lpn1}, {new_lpn2}, {new_lpn3}" + (f" | תוקף עד: {vu_audit}" if vu_audit else ""),
             sb_cmd_ok=ok
         )
 
         if ok:
             return jsonify({'success': True, 'message': f'✅ פרטי המנוי ({comp_id}) עודכנו בהצלחה בבקר החניון!'})
-        return jsonify({'success': False, 'message': f'⚠️ בקר החניון דחה את העדכון (HTTP {put_res["status"]})'})
+        return jsonify({'success': False, 'message': err_detail_msg or f'⚠️ בקר החניון דחה את העדכון (HTTP {put_res["status"]})'})
     except Exception as e:
         return jsonify({'success': False, 'message': f'שגיאה בעדכון מנוי: {e}'})
 
