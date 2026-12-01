@@ -3183,10 +3183,11 @@ def fetch_online_daily_report(project_number, ip, port, target_date=None, end_da
                     elif tt == 14:
                         report["traffic"]["exits_app_external"] += qty
                 elif art_cls == 17:
-                    if tt == 58:
-                        report["traffic"]["internal_passages"] += qty
-                    elif tt in (88, 90, 51, 63):
+                    if tt in (88, 90, 51, 63):
                         udb_open_b += qty
+                elif art_cls == 18:
+                    # Internal floor-to-floor passages (SDEVICE 300-399), counted once and NEVER included in entries/exits
+                    report["traffic"]["internal_passages"] += qty
                 elif art_cls == 901:
                     discounts_ils += ils
                     d_lbl = _normalize_sb_hebrew_label(ctext) or "שובר / הנחה"
@@ -3235,6 +3236,7 @@ def fetch_online_daily_report(project_number, ip, port, target_date=None, end_da
                 ext_ap = int(float(parts[8]))
                 f_rev = round(float(parts[9]), 2)
                 f_bar = int(float(parts[10]))
+                f_pass = int(float(parts[11])) if len(parts) >= 12 else 0
                 if fid > 0 and (ent_t > 0 or ext_t > 0 or f_rev > 0):
                     report["facilities_traffic"].append({
                         "facility_id": fid,
@@ -3248,7 +3250,8 @@ def fetch_online_daily_report(project_number, ip, port, target_date=None, end_da
                         "exits_subscribers": ext_sb,
                         "exits_app": ext_ap,
                         "pos_revenue_ils": f_rev,
-                        "barrier_opens": f_bar
+                        "barrier_opens": f_bar,
+                        "internal_passages": f_pass
                     })
 
             elif section == "PANGO_CELLO" and len(parts) >= 3:
@@ -3294,7 +3297,7 @@ def fetch_online_daily_report(project_number, ip, port, target_date=None, end_da
                     "3-4 שעות",
                     "4-5 שעות",
                     "5-6 שעות",
-                    "7-24 שעות"
+                    "6-24 שעות"
                 ]
                 stay_list = []
                 for idx, b_lbl in enumerate(bucket_labels):
@@ -3342,11 +3345,6 @@ def fetch_online_daily_report(project_number, ip, port, target_date=None, end_da
                     "memo": rmemo
                 })
 
-        if cash_ils == 0.0 and tset_cash > 0:
-            cash_ils = tset_cash
-        if credit_ils == 0.0 and tset_cred > 0:
-            credit_ils = tset_cred
-
         if cash_ils == 0.0 and net_turnover_ils > credit_ils and credit_ils > 0:
             cash_ils = round(net_turnover_ils - credit_ils, 2)
         if cash_cnt == 0 and pos_paid_cnt > credit_cnt and cash_ils > 0:
@@ -3358,12 +3356,13 @@ def fetch_online_daily_report(project_number, ip, port, target_date=None, end_da
         total_pos_rev = round(net_turnover_ils, 2)
         total_vat = round(total_pos_rev - (total_pos_rev / 1.18), 2) if total_pos_rev > 0 else 0.0
         total_net_no_vat = round(total_pos_rev - total_vat, 2)
-        total_paid_vehicles = pos_paid_cnt if pos_paid_cnt > 0 else (cash_cnt + credit_cnt)
+        # Paid vehicles count = strictly POS Cash + Credit (LAMOUNT > 0)
+        total_paid_vehicles = (cash_cnt + credit_cnt) if (cash_cnt + credit_cnt) > 0 else pos_paid_cnt
 
-        best_open_b = udb_open_b if udb_open_b > 0 else tset_open_b
+        best_open_b = udb_open_b
         report["traffic"]["barrier_manual_opens"] = best_open_b
         report["traffic"]["udb_barrier_opens"] = udb_open_b
-        report["traffic"]["tsethelp_barrier_opens"] = tset_open_b
+        report["traffic"]["tsethelp_barrier_opens"] = 0
         report["traffic"]["user_audit_actions"] = ua_cnt
 
         # Attach per-facility peak occupancy from DIFFCNTRHISTORY
@@ -3384,7 +3383,8 @@ def fetch_online_daily_report(project_number, ip, port, target_date=None, end_da
         }
 
         report["source"] = "live_udb_flexrep"
-        report["source_label_he"] = "ישירות מבקר החניון (FlexRep: UDBMOVEMENT + DIFFCNTRHISTORY)"
+        report["source_label_he"] = "ישירות מבקר החניון (UDBMOVEMENT + VWDAUER)"
+        # Note: pango_ils & cello_ils are returned strictly as informational extras AFTER Cash & Credit and NOT added to total_revenue_ils
         report["revenue"] = {
             "total_revenue_ils": total_pos_rev,
             "pos_turnover_ils": total_pos_rev,
@@ -3392,10 +3392,10 @@ def fetch_online_daily_report(project_number, ip, port, target_date=None, end_da
             "cash_count": cash_cnt,
             "credit_ils": round(credit_ils if credit_ils > 0 else max(0.0, net_turnover_ils - cash_ils), 2),
             "credit_count": credit_cnt if credit_cnt > 0 else max(0, total_paid_vehicles - cash_cnt),
-            "pango_ils": 0.0,
-            "pango_count": 0,
-            "cello_ils": 0.0,
-            "cello_count": 0,
+            "pango_ils": round(pango_ils, 2),
+            "pango_count": pango_cnt,
+            "cello_ils": round(cello_ils, 2),
+            "cello_count": cello_cnt,
             "net_revenue_no_vat_ils": total_net_no_vat,
             "vat_ils": total_vat,
             "gross_tariff_ils": round(gross_ils if gross_ils > 0 else (net_turnover_ils - discounts_ils), 2),
