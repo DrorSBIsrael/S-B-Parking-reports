@@ -4004,11 +4004,13 @@ def api_control_get_company_subscribers(contract_id):
     ip = conn['ip_address']
     port = conn.get('port', 8443)
 
-    with ThreadPoolExecutor(max_workers=2) as ex:
+    with ThreadPoolExecutor(max_workers=3) as ex:
         f_con = ex.submit(make_sb_request, "GET", ip, port, f"/CustomerMediaWebService/contracts/{cid}/detail", "2022", "2022", None, None, {"Accept": "application/xml"}, 10)
         f_subs = ex.submit(make_sb_request, "GET", ip, port, f"/CustomerMediaWebService/contracts/{cid}/consumersdetail", "2022", "2022", None, None, {"Accept": "application/xml"}, 25)
+        f_profs = ex.submit(make_sb_request, "GET", ip, port, "/CustomerMediaWebService/usageprofiles", "2022", "2022", None, None, {"Accept": "application/xml"}, 8)
         con_res = f_con.result()
         subs_res = f_subs.result()
+        profs_res = f_profs.result()
 
     company_info = {
         "id": cid,
@@ -4017,19 +4019,26 @@ def api_control_get_company_subscribers(contract_id):
         "present_counter": 0,
         "status": 0,
         "valid_from": "",
-        "valid_until": ""
+        "valid_until": "",
+        "filial_id": "1093"
     }
+    contract_profile_ids = []
     if con_res["status"] == 200 and con_res["data"]:
         try:
             c_xml = re.sub(r'\sxmlns="[^"]+"', '', con_res["data"].decode("utf-8", errors="replace"))
             c_root = ET.fromstring(c_xml)
             company_info["name"] = (c_root.findtext(".//contract/name") or company_info["name"]).strip()
             company_info["status"] = int(c_root.findtext("status") or 0)
-            company_info["valid_from"] = (c_root.findtext("xValidFrom") or "")[:10]
-            company_info["valid_until"] = (c_root.findtext("xValidUntil") or "")[:10]
+            company_info["valid_from"] = (c_root.findtext("xValidFrom") or c_root.findtext(".//contract/xValidFrom") or "")[:10]
+            company_info["valid_until"] = (c_root.findtext("xValidUntil") or c_root.findtext(".//contract/xValidUntil") or "")[:10]
+            fil_v = (c_root.findtext(".//contract/filialId") or c_root.findtext("filialId") or "").strip()
+            if fil_v:
+                company_info["filial_id"] = fil_v
             for pd in c_root.findall(".//poolingDetail"):
                 fac_v = (pd.findtext("facility") or "0").strip()
                 prof_v = (pd.findtext("extCardProfile") or "0").strip()
+                if prof_v and prof_v != "0" and prof_v not in contract_profile_ids:
+                    contract_profile_ids.append(prof_v)
                 mc_v = int(pd.findtext("maxCounter") or 0)
                 pc_v = int(pd.findtext("presentCounter") or 0)
                 if fac_v == "0" and prof_v == "0":
@@ -4042,7 +4051,22 @@ def api_control_get_company_subscribers(contract_id):
         except Exception:
             pass
 
+    system_profiles_map = {}
+    if profs_res["status"] == 200 and profs_res["data"]:
+        try:
+            p_xml = re.sub(r'\sxmlns="[^"]+"', '', profs_res["data"].decode("utf-8", errors="replace"))
+            p_root = ET.fromstring(p_xml)
+            for up in p_root.findall(".//usageProfile"):
+                up_id = _clean_sb_val(up.findtext("id", ""))
+                up_name = _clean_sb_val(up.findtext("name", ""))
+                if up_id:
+                    system_profiles_map[up_id] = up_name or f"פרופיל {up_id}"
+        except Exception:
+            pass
+
     subscribers = []
+    company_profiles_map = {}
+    profile_counts = {}
     if subs_res["status"] == 200 and subs_res["data"]:
         try:
             s_xml = re.sub(r'\sxmlns="[^"]+"', '', subs_res["data"].decode("utf-8", errors="replace"))
@@ -4059,13 +4083,19 @@ def api_control_get_company_subscribers(contract_id):
                 lpn3 = _clean_sb_val(cd.findtext("lpn3", ""))
                 pres_s = _clean_sb_val(cd.findtext(".//identification/present", "") or cd.findtext("present", ""))
                 is_pres = (pres_s.lower() == "true")
-                v_from = _clean_sb_val(cd.findtext(".//identification/validFrom", "") or cd.findtext("validFrom", ""))
-                v_until = _clean_sb_val(cd.findtext(".//identification/validUntil", "") or cd.findtext("validUntil", ""))
+                v_from = _clean_sb_val(cd.findtext(".//identification/validFrom", "") or cd.findtext(".//consumer/xValidFrom", "") or cd.findtext("validFrom", ""))
+                v_until = _clean_sb_val(cd.findtext(".//identification/validUntil", "") or cd.findtext(".//consumer/xValidUntil", "") or cd.findtext("validUntil", ""))
                 memo = _clean_sb_val(cd.findtext("memo", "") or cd.findtext("displayText", ""))
                 match_code = _clean_sb_val(cd.findtext("matchCode", ""))
-                prof_id = _clean_sb_val(cd.findtext(".//usageProfile/id", ""))
-                prof_name = _clean_sb_val(cd.findtext(".//usageProfile/name", "")) or prof_id
+                prof_id = _clean_sb_val(cd.findtext(".//usageProfile/id", "")) or "1"
+                prof_name = _clean_sb_val(cd.findtext(".//usageProfile/name", "")) or system_profiles_map.get(prof_id) or (
+                    "כול החניונים" if prof_id == "1" else f"פרופיל {prof_id}"
+                )
                 st_val = _clean_sb_val(cd.findtext(".//identification/status", "") or cd.findtext("status", "0"))
+
+                if prof_id:
+                    company_profiles_map[prof_id] = prof_name
+                    profile_counts[prof_id] = profile_counts.get(prof_id, 0) + 1
 
                 subscribers.append({
                     "id": sid,
@@ -4082,7 +4112,7 @@ def api_control_get_company_subscribers(contract_id):
                     "valid_until": v_until[:10] if v_until else "",
                     "memo": memo,
                     "match_code": match_code,
-                    "profile_id": prof_id or "1",
+                    "profile_id": prof_id,
                     "profile_name": prof_name,
                     "is_blocked": (st_val == "2")
                 })
@@ -4090,9 +4120,41 @@ def api_control_get_company_subscribers(contract_id):
         except Exception as e:
             print(f"Error parsing consumersdetail for contract {cid}: {e}")
 
+    # Build ordered list of usage profiles for this company (most common among company subscribers first, then contract/system profiles)
+    profiles_list = []
+    seen_p = set()
+    for pid, _cnt in sorted(profile_counts.items(), key=lambda kv: (-kv[1], int(kv[0]) if str(kv[0]).isdigit() else 999)):
+        seen_p.add(pid)
+        profiles_list.append({"id": pid, "name": company_profiles_map.get(pid) or f"פרופיל {pid}", "from_company": True})
+    for pid in contract_profile_ids:
+        if pid not in seen_p:
+            seen_p.add(pid)
+            profiles_list.append({"id": pid, "name": system_profiles_map.get(pid) or f"פרופיל {pid}", "from_company": True})
+    for pid, pname in sorted(system_profiles_map.items(), key=lambda kv: int(kv[0]) if str(kv[0]).isdigit() else 999):
+        if pid not in seen_p:
+            seen_p.add(pid)
+            profiles_list.append({"id": pid, "name": pname, "from_company": False})
+    if not profiles_list:
+        profiles_list.append({"id": "1", "name": "כול החניונים", "from_company": True})
+
+    default_profile = profiles_list[0]
+    if not company_info["valid_until"] and subscribers:
+        sub_untils = [s["valid_until"] for s in subscribers if s.get("valid_until")]
+        if sub_untils:
+            company_info["valid_until"] = max(sub_untils)
+    if not company_info["valid_from"] and subscribers:
+        sub_froms = [s["valid_from"] for s in subscribers if s.get("valid_from")]
+        if sub_froms:
+            company_info["valid_from"] = min(sub_froms)
+
+    company_info["profiles"] = profiles_list
+    company_info["default_profile_id"] = default_profile["id"]
+    company_info["default_profile_name"] = default_profile["name"]
+
     return jsonify({
         "success": True,
         "company": company_info,
+        "profiles": profiles_list,
         "subscribers": subscribers,
         "total_subscribers": len(subscribers)
     })
@@ -4254,6 +4316,253 @@ def api_control_update_subscriber():
         return jsonify({'success': False, 'message': f'⚠️ בקר החניון דחה את העדכון (HTTP {put_res["status"]})'})
     except Exception as e:
         return jsonify({'success': False, 'message': f'שגיאה בעדכון מנוי: {e}'})
+
+@parking_control_bp.route('/api/parking-control/subscriber/create', methods=['POST'])
+def api_control_create_subscriber():
+    """
+    הוספת מנוי חדש לחברה נבחרת ישירות מהנייד (/CustomerMediaWebService/contracts/{contractId}/consumers)
+    ושליחת הרישום לאירועים.
+    """
+    user = _get_authenticated_control_user()
+    if not user:
+        return jsonify({'success': False, 'message': 'לא מחובר'}), 401
+
+    data = request.get_json(silent=True) or {}
+    proj = str(data.get('project_number') or user.get('active_project_number') or user.get('project_number') or '')
+    contract_id = str(data.get('contract_id') or '').strip()
+
+    if not contract_id:
+        return jsonify({'success': False, 'message': 'חסר מזהה חברה להוספת מנוי'}), 400
+
+    allowed_set = _parse_allowed_companies(user.get('company_list'))
+    if allowed_set is not None and contract_id.isdigit() and int(contract_id) not in allowed_set:
+        return jsonify({'success': False, 'message': 'אין לך הרשאה להוסיף מנויים לחברה זו'}), 403
+
+    conn = _get_parking_conn(proj)
+    if not conn or not conn.get('ip_address'):
+        return jsonify({'success': False, 'message': 'אין חיבור לבקר החניון'}), 404
+
+    ip = conn['ip_address']
+    port = conn.get('port', 8443)
+    p_name = conn.get('name') or user.get('parking_name') or f'חניון {proj}'
+
+    first_name = str(data.get('first_name') or '').strip()
+    last_name = str(data.get('last_name') or '').strip() or 'מנוי'
+    full_name = f"{last_name} {first_name}".strip()
+    new_lpn1 = re.sub(r'[^0-9A-Za-zמ]', '', str(data.get('lpn1') or '')).upper()
+    new_lpn2 = re.sub(r'[^0-9A-Za-zמ]', '', str(data.get('lpn2') or '')).upper()
+    new_lpn3 = re.sub(r'[^0-9A-Za-zמ]', '', str(data.get('lpn3') or '')).upper()
+
+    today_str = get_il_now().strftime('%Y-%m-%d')
+    v_from_raw = str(data.get('valid_from') or today_str).strip()[:10]
+    v_until_raw = str(data.get('valid_until') or '2030-12-31').strip()[:10]
+
+    # Fetch contract details AND existing subscribers of this company to inherit exact filialId, contract validity cap, and exact usageProfile (id + name)
+    filial_id = "1093"
+    contract_v_from = ""
+    contract_v_until = ""
+    req_profile_id = str(data.get('profile_id') or '').strip()
+    req_profile_name = str(data.get('profile_name') or '').strip()
+    detected_profile_id = ""
+    detected_profile_name = ""
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as ex:
+            f_con = ex.submit(make_sb_request, "GET", ip, port, f"/CustomerMediaWebService/contracts/{contract_id}/detail", "2022", "2022", None, None, {"Accept": "application/xml"}, 7)
+            f_subs = ex.submit(make_sb_request, "GET", ip, port, f"/CustomerMediaWebService/contracts/{contract_id}/consumersdetail", "2022", "2022", None, None, {"Accept": "application/xml"}, 12)
+            con_res = f_con.result()
+            subs_res = f_subs.result()
+
+        if con_res["status"] == 200 and con_res["data"]:
+            c_xml = re.sub(r'\sxmlns="[^"]+"', '', con_res["data"].decode("utf-8", errors="replace"))
+            c_root = ET.fromstring(c_xml)
+            f_val = (c_root.findtext(".//contract/filialId") or c_root.findtext("filialId") or "").strip()
+            if f_val:
+                filial_id = f_val
+            contract_v_from = (c_root.findtext("xValidFrom") or c_root.findtext(".//contract/xValidFrom") or "").strip()[:10]
+            contract_v_until = (c_root.findtext("xValidUntil") or c_root.findtext(".//contract/xValidUntil") or "").strip()[:10]
+            for pd in c_root.findall(".//poolingDetail"):
+                p_v = (pd.findtext("extCardProfile") or "").strip()
+                if p_v and p_v != "0":
+                    detected_profile_id = p_v
+                    break
+
+        if subs_res["status"] == 200 and subs_res["data"]:
+            s_xml = re.sub(r'\sxmlns="[^"]+"', '', subs_res["data"].decode("utf-8", errors="replace"))
+            s_root = ET.fromstring(s_xml)
+            for cd in s_root.findall(".//consumerDetail"):
+                sid = _clean_sb_val(cd.findtext(".//consumer/id", "") or cd.findtext("id", ""))
+                if sid == "99999":
+                    continue
+                c_fil = _clean_sb_val(cd.findtext(".//consumer/filialId", "") or cd.findtext("filialId", ""))
+                if c_fil:
+                    filial_id = c_fil
+                up_id = _clean_sb_val(cd.findtext(".//usageProfile/id", ""))
+                up_name = _clean_sb_val(cd.findtext(".//usageProfile/name", ""))
+                if up_id:
+                    if req_profile_id and up_id == req_profile_id and up_name:
+                        req_profile_name = up_name
+                    if not detected_profile_id:
+                        detected_profile_id = up_id
+                        detected_profile_name = up_name
+                    elif detected_profile_id == up_id and up_name and not detected_profile_name:
+                        detected_profile_name = up_name
+                if not contract_v_until:
+                    sub_vu = _clean_sb_val(cd.findtext(".//identification/validUntil", "") or cd.findtext(".//consumer/xValidUntil", ""))[:10]
+                    if sub_vu:
+                        contract_v_until = sub_vu
+    except Exception:
+        pass
+
+    profile_id = req_profile_id or detected_profile_id or "1"
+    profile_name = req_profile_name or detected_profile_name or ("כול החניונים" if profile_id == "1" else f"פרופיל {profile_id}")
+
+    # Lookup exact profile name from /usageprofiles if still generic
+    if not req_profile_name and not detected_profile_name:
+        try:
+            pr_res = make_sb_request("GET", ip, port, "/CustomerMediaWebService/usageprofiles", headers={"Accept": "application/xml"}, timeout=5)
+            if pr_res["status"] == 200 and pr_res["data"]:
+                p_xml = re.sub(r'\sxmlns="[^"]+"', '', pr_res["data"].decode("utf-8", errors="replace"))
+                p_root = ET.fromstring(p_xml)
+                for up in p_root.findall(".//usageProfile"):
+                    if _clean_sb_val(up.findtext("id", "")) == profile_id:
+                        exact_n = _clean_sb_val(up.findtext("name", ""))
+                        if exact_n:
+                            profile_name = exact_n
+                        break
+        except Exception:
+            pass
+
+    # Cap valid_until to contract_v_until so S&B controller never rejects with error 30001 (Validity exceeds contract validity)
+    if contract_v_until and v_until_raw > contract_v_until:
+        v_until_raw = contract_v_until
+    if contract_v_from and v_from_raw < contract_v_from:
+        v_from_raw = contract_v_from
+
+    def _build_create_xml(vf_date, vu_date):
+        x_vf = f"{vf_date}+02:00"
+        x_vu = f"{vu_date}+02:00"
+        req_sub_id = str(data.get('subscriber_id') or '').strip()
+        if req_sub_id:
+            consumer_open = f'<consumer href="/consumers/{contract_id},{req_sub_id}"><id>{req_sub_id}</id>'
+        else:
+            consumer_open = '<consumer>'
+        fn_escaped = (first_name if first_name else ' ').replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
+        ln_escaped = last_name.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
+        full_escaped = full_name.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
+        pname_escaped = profile_name.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
+        return (
+            '<?xml version="1.0" encoding="UTF-8"?>\n'
+            '<consumerDetail xmlns="http://gsph.sub.com/cust/types">'
+            f'{consumer_open}'
+            f'<contractid>{contract_id}</contractid>'
+            f'<name>{full_escaped}</name>'
+            f'<xValidFrom>{x_vf}</xValidFrom>'
+            f'<xValidUntil>{x_vu}</xValidUntil>'
+            f'<filialId>{filial_id}</filialId>'
+            '</consumer>'
+            '<person>'
+            f'<firstName>{fn_escaped}</firstName>'
+            f'<surname>{ln_escaped}</surname>'
+            '</person>'
+            '<identification>'
+            '<ptcptType>2</ptcptType>'
+            '<cardclass>0</cardclass>'
+            '<identificationType>55</identificationType>'
+            f'<validFrom>{x_vf}</validFrom>'
+            f'<validUntil>{x_vu}</validUntil>'
+            '<status>0</status>'
+            '<ptcptGrpNo>-1</ptcptGrpNo>'
+            '<chrgOvdrftAcct>0</chrgOvdrftAcct>'
+            f'<usageProfile href="/usageProfile/{profile_id}">'
+            f'<id>{profile_id}</id>'
+            f'<name>{pname_escaped}</name>'
+            '</usageProfile>'
+            '</identification>'
+            '<displayText>-1</displayText>'
+            '<limit>9999900</limit>'
+            '<status>0</status>'
+            '<delete>0</delete>'
+            f'<lpn1>{new_lpn1 if new_lpn1 else " "}</lpn1>'
+            f'<lpn2>{new_lpn2 if new_lpn2 else " "}</lpn2>'
+            f'<lpn3>{new_lpn3 if new_lpn3 else " "}</lpn3>'
+            '</consumerDetail>'
+        )
+
+    try:
+        xml_str = _build_create_xml(v_from_raw, v_until_raw)
+        post_res = make_sb_request(
+            "POST",
+            ip,
+            port,
+            f"/CustomerMediaWebService/contracts/{contract_id}/consumers",
+            data=xml_str.encode('utf-8'),
+            headers={"Accept": "application/xml", "Content-Type": "application/xml"},
+            timeout=15
+        )
+
+        # If rejected due to date validity (30001) and contract_v_until exists, retry with contract dates
+        if post_res["status"] not in (200, 201, 202, 204) and contract_v_until:
+            retry_xml = _build_create_xml(contract_v_from or today_str, contract_v_until)
+            post_res = make_sb_request(
+                "POST",
+                ip,
+                port,
+                f"/CustomerMediaWebService/contracts/{contract_id}/consumers",
+                data=retry_xml.encode('utf-8'),
+                headers={"Accept": "application/xml", "Content-Type": "application/xml"},
+                timeout=15
+            )
+            v_until_raw = contract_v_until
+
+        ok = post_res["status"] in (200, 201, 202, 204)
+        created_id = str(data.get('subscriber_id') or '').strip()
+        if ok and post_res.get("data"):
+            try:
+                r_xml = re.sub(r'\sxmlns="[^"]+"', '', post_res["data"].decode("utf-8", errors="replace"))
+                r_root = ET.fromstring(r_xml)
+                cid_found = (r_root.findtext(".//consumer/id") or r_root.findtext("id") or "").strip()
+                if cid_found:
+                    created_id = cid_found
+            except Exception:
+                pass
+
+        record_local_audit_event(
+            project_number=proj,
+            parking_name=p_name,
+            user_obj=user,
+            action_type="SUBSCRIBER_CREATE",
+            unit=f"חברה {contract_id}" + (f" / מנוי {created_id}" if created_id else ""),
+            plate=new_lpn1,
+            reason=f"הוספת מנוי חדש בחברה {contract_id}: {full_name} | פרופיל: {profile_name} ({profile_id}) | רכבים: {new_lpn1}, {new_lpn2}, {new_lpn3}",
+            sb_cmd_ok=ok
+        )
+
+        if ok:
+            return jsonify({
+                'success': True,
+                'subscriber_id': created_id,
+                'subscriber': {
+                    'id': created_id or str(int(time.time()) % 10000),
+                    'contract_id': contract_id,
+                    'first_name': first_name,
+                    'last_name': last_name,
+                    'full_name': f"{first_name} {last_name}".strip() or full_name,
+                    'lpn1': new_lpn1,
+                    'lpn2': new_lpn2,
+                    'lpn3': new_lpn3,
+                    'present': False,
+                    'valid_from': v_from_raw,
+                    'valid_until': v_until_raw,
+                    'profile_id': profile_id,
+                    'profile_name': profile_name
+                },
+                'message': f'✅ המנוי החדש ({full_name}) נוסף בהצלחה לחברה #{contract_id}!'
+            })
+        err_detail = (post_res.get("text") or "").strip()[:180]
+        return jsonify({'success': False, 'message': f'⚠️ בקר החניון דחה את הוספת המנוי (HTTP {post_res["status"]}) {err_detail}'})
+    except Exception as e:
+        return jsonify({'success': False, 'message': f'שגיאה בהוספת מנוי חדש: {e}'})
 
 @parking_control_bp.route('/api/parking-control/company/update-quota', methods=['POST'])
 def api_control_update_company_quota():

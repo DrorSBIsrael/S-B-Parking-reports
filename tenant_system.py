@@ -2033,9 +2033,28 @@ def try_activate_transfer(transfer):
         TenantStore.update_transfer(t_id, upd_wait)
         return {'activated': False, 'status': 'WAITING_FOR_EXIT', 'reason': 'owner_still_in_parking'}
 
+_pending_owner_free_notify_ids = set()  # מזהי העברות שבהן החניה הייתה תפוסה ב-30 דק' לפני סיום וממתינות להודעת פינוי לבעל החניה
+_notified_owner_freed_ids = set()       # מניעת שליחה כפולה של הודעת "החניה התפנתה" לבעל החניה
+
+def _notify_owner_spot_freed(p_num, from_apt, to_apt, spot_no=''):
+    spot_txt = f" (חניה *{spot_no}*)" if spot_no else ""
+    try:
+        owner_tenants = [
+            t for t in TenantStore.list_tenants(p_num)
+            if str(t.get('apartment_number') or '').strip() == str(from_apt).strip() and t.get('phone_number')
+        ]
+        for ot in owner_tenants:
+            owner_msg = (
+                f"שלום {ot.get('full_name') or ''} (דירה {from_apt})! 🅿️✅\n"
+                f"החניה{spot_txt} שהשאלת לדירה {to_apt} התפנתה כעת והיא פנויה עבורך בחניון!"
+            )
+            send_whatsapp_message(ot['phone_number'], owner_msg)
+    except Exception:
+        pass
+
 def restore_active_transfer(transfer, early_cancel=False):
     """מחזיר את המונה (maxCounter) מהדירה השואלת חזרה לדירה המשחררת בסיום הזמן או בביטול."""
-    t_id = transfer['id']
+    t_id = int(transfer['id'])
     p_num = transfer['project_number']
     from_apt = transfer['from_apartment']
     to_apt = transfer['to_apartment']
@@ -2049,6 +2068,10 @@ def restore_active_transfer(transfer, early_cancel=False):
                 'actual_restored_at': now_iso,
                 'late_exit_flag': False
             })
+            if (early_cancel or t_id in _pending_owner_free_notify_ids) and t_id not in _notified_owner_freed_ids:
+                _notified_owner_freed_ids.add(t_id)
+                _pending_owner_free_notify_ids.discard(t_id)
+                _notify_owner_spot_freed(p_num, from_apt, to_apt, (transfer.get('parking_spot_number') or '').strip())
             return True
 
         # בדיקה האם הדייר השואל איחר בפינוי החניה
@@ -2056,7 +2079,9 @@ def restore_active_transfer(transfer, early_cancel=False):
         if not early_cancel:
             to_status = get_apartment_pooling_status(p_num, to_apt)
             if to_status.get('success'):
-                if to_status.get('presentCounter', 0) >= to_status.get('maxCounter', 1):
+                pres_c = int(to_status.get('presentCounter', 0) or 0)
+                max_c = max(1, int(to_status.get('maxCounter', 1) or 1))
+                if pres_c >= max_c and pres_c > 0:
                     late_flag = True
 
         # הורדת 1 מהדירה השואלת והחזרת 1 לדירה המשחררת
@@ -2068,8 +2093,15 @@ def restore_active_transfer(transfer, early_cancel=False):
             'actual_restored_at': now_iso,
             'late_exit_flag': late_flag
         })
+
+        # אם השואל לחץ על "סיים / החזר" או שהחניה הייתה תפוסה ב-30 דק' לפני הסיום וכעת פנויה -> עדכן מיד את בעל החניה (ללא עומס על השרת!)
+        if (early_cancel or (t_id in _pending_owner_free_notify_ids and not late_flag)) and t_id not in _notified_owner_freed_ids:
+            _notified_owner_freed_ids.add(t_id)
+            _pending_owner_free_notify_ids.discard(t_id)
+            _notify_owner_spot_freed(p_num, from_apt, to_apt, (transfer.get('parking_spot_number') or '').strip())
         return True
     else:
+        _pending_owner_free_notify_ids.discard(t_id)
         TenantStore.update_transfer(t_id, {
             'status': 'CANCELLED' if early_cancel else 'EXPIRED',
             'actual_restored_at': now_iso
@@ -2125,19 +2157,94 @@ def run_scheduler_cycle(min_interval_sec=0):
                 if should_check:
                     try_activate_transfer(tr)
 
-            # 3. אם ההזמנה בסטטוס ACTIVE ונותרו 30 דקות (או פחות) לסיום - שלח תזכורת וואטסאפ!
+            # 3. אם ההזמנה בסטטוס ACTIVE ונותרו 30 דקות (או פחות) לסיום:
+            #    - אם החניה עדיין תפוסה בחניון ע"י הדירה שלקחה אותה -> שלח תזכורת לשואל + עדכון לבעל החניה, ובדוק קלות (כל 3 דק' רק עבור העברה זו) או בלחיצת סיום מתי התפנתה!
+            #    - אם החניה אינה תפוסה (הרכב כבר יצא / פנוי) -> שלח הודעת וואטסאפ לדייר ששחרר את החניה שהחניה פנויה!
             elif status == 'ACTIVE' and not tr.get('notified_ending_soon'):
                 mins_left = (w_end - now).total_seconds() / 60.0
                 if 0 < mins_left <= reminder_mins:
-                    borrower_phone = tr.get('borrower_phone')
-                    if borrower_phone:
-                        msg = (
-                            f"⏰ תזכורת לדירה {tr.get('to_apartment')}:\n"
-                            f"חלון הזמן של החניה ששאלת מדירה {tr.get('from_apartment')} מסתיים בעוד כ-{int(round(mins_left))} דקות (בשעה *{tr.get('end_time')}*).\n"
-                            f"נא לשחרר את החניה בזמן."
-                        )
-                        send_whatsapp_message(borrower_phone, msg)
-                    TenantStore.update_transfer(tr['id'], {'notified_ending_soon': True})
+                    t_id_int = int(tr['id'])
+                    from_apt = str(tr.get('from_apartment') or '').strip()
+                    to_apt = str(tr.get('to_apartment') or '').strip()
+                    spot_no = (tr.get('parking_spot_number') or '').strip()
+                    spot_txt = f" (חניה *{spot_no}*)" if spot_no else ""
+
+                    is_still_occupied = True
+                    if not is_standalone_building(p_num):
+                        to_status = get_apartment_pooling_status(p_num, to_apt)
+                        if to_status.get('success'):
+                            pres_c = int(to_status.get('presentCounter', 0) or 0)
+                            max_c = max(1, int(to_status.get('maxCounter', 1) or 1))
+                            is_still_occupied = (pres_c >= max_c and pres_c > 0)
+
+                    if is_still_occupied:
+                        _pending_owner_free_notify_ids.add(t_id_int)
+                        borrower_phone = tr.get('borrower_phone')
+                        if borrower_phone:
+                            msg = (
+                                f"⏰ תזכורת לדירה {to_apt}:\n"
+                                f"חלון הזמן של החניה{spot_txt} ששאלת מדירה {from_apt} מסתיים בעוד כ-{int(round(mins_left))} דקות (בשעה *{tr.get('end_time')}*), והחניה עדיין תפוסה.\n"
+                                f"נא לפנות ולשחרר את החניה בזמן."
+                            )
+                            send_whatsapp_message(borrower_phone, msg)
+                        try:
+                            owner_tenants = [
+                                t for t in TenantStore.list_tenants(p_num)
+                                if str(t.get('apartment_number') or '').strip() == from_apt and t.get('phone_number')
+                            ]
+                            for ot in owner_tenants:
+                                owner_wait_msg = (
+                                    f"שלום {ot.get('full_name') or ''} (דירה {from_apt})! ⏳🚗\n"
+                                    f"עדכון: נותרו כ-{int(round(mins_left))} דקות לסיום השאלת החניה{spot_txt} לדירה {to_apt} (עד השעה *{tr.get('end_time')}*).\n"
+                                    f"כרגע החניה עדיין תפוסה — שלחנו תזכורת לשכן ונעדכן אותך בוואטסאפ מיד ברגע שהחניה תתפנה!"
+                                )
+                                send_whatsapp_message(ot['phone_number'], owner_wait_msg)
+                        except Exception:
+                            pass
+                    else:
+                        _notified_owner_freed_ids.add(t_id_int)
+                        try:
+                            owner_tenants = [
+                                t for t in TenantStore.list_tenants(p_num)
+                                if str(t.get('apartment_number') or '').strip() == from_apt and t.get('phone_number')
+                            ]
+                            for ot in owner_tenants:
+                                owner_msg = (
+                                    f"שלום {ot.get('full_name') or ''} (דירה {from_apt})! 🅿️✅\n"
+                                    f"עדכון: נותרו כ-{int(round(mins_left))} דקות לסיום השאלת החניה{spot_txt} לדירה {to_apt} (עד השעה *{tr.get('end_time')}*), "
+                                    f"והחניה כבר פנויה בחניון!"
+                                )
+                                send_whatsapp_message(ot['phone_number'], owner_msg)
+                        except Exception:
+                            pass
+
+                    TenantStore.update_transfer(tr['id'], {'notified_ending_soon': True, 'last_checked_at': now.isoformat()})
+
+            # 4. בדיקה קלה וממוקדת (פעם ב-3 דקות בלבד, רק להעברה ספציפית שהייתה תפוסה ב-30 הדקות האחרונות):
+            #    אם הרכב של השואל יצא מהחניון לאחר התזכורת -> שלח מיד וואטסאפ לבעל החניה שהחניה התפנתה והפסק לבדוק!
+            elif status == 'ACTIVE' and tr.get('notified_ending_soon') and int(tr['id']) in _pending_owner_free_notify_ids:
+                t_id_int = int(tr['id'])
+                if t_id_int not in _notified_owner_freed_ids and not is_standalone_building(p_num):
+                    should_poll_exit = True
+                    if tr.get('last_checked_at'):
+                        try:
+                            last_chk = _parse_iso_naive(tr['last_checked_at'])
+                            if last_chk and (now - last_chk).total_seconds() < 180:
+                                should_poll_exit = False
+                        except Exception:
+                            pass
+                    if should_poll_exit:
+                        to_apt = str(tr.get('to_apartment') or '').strip()
+                        from_apt = str(tr.get('from_apartment') or '').strip()
+                        to_status = get_apartment_pooling_status(p_num, to_apt)
+                        TenantStore.update_transfer(t_id_int, {'last_checked_at': now.isoformat()})
+                        if to_status.get('success'):
+                            pres_c = int(to_status.get('presentCounter', 0) or 0)
+                            max_c = max(1, int(to_status.get('maxCounter', 1) or 1))
+                            if pres_c < max_c or pres_c == 0:
+                                _notified_owner_freed_ids.add(t_id_int)
+                                _pending_owner_free_notify_ids.discard(t_id_int)
+                                _notify_owner_spot_freed(p_num, from_apt, to_apt, (tr.get('parking_spot_number') or '').strip())
         # שלב ב': כיבוי אוטומטי ב-DB של שחרורי חניות (tenant_spot_shares) שפג תוקפם (גם אם לא נוצלו ע"י אף דייר)
         try:
             with _db_lock:
