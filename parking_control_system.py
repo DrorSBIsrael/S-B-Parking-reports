@@ -3132,6 +3132,7 @@ def fetch_online_daily_report(project_number, ip, port, target_date=None, end_da
         tset_celo = 0.0
         tset_open_b = 0
         udb_open_b = 0
+        udb_open_b_3_13 = 0
         ua_cnt = 0
 
         occ_peak_tot = 0
@@ -3183,11 +3184,17 @@ def fetch_online_daily_report(project_number, ip, port, target_date=None, end_da
                     elif tt == 14:
                         report["traffic"]["exits_app_external"] += qty
                 elif art_cls == 17:
-                    if tt in (88, 90, 51, 63):
+                    if tt in (3, 13):
+                        # Official S&B manual barrier openings (Entry/Exit without ticket = TT 3 & 13)
+                        udb_open_b_3_13 += qty
+                    elif tt in (88, 90, 51, 63):
                         udb_open_b += qty
                 elif art_cls == 18:
                     # Internal floor-to-floor passages (SDEVICE 300-399), counted once and NEVER included in entries/exits
                     report["traffic"]["internal_passages"] += qty
+                elif art_cls == 19:
+                    # Free/no-ticket loop triggers (TT 4/14), never counted in entries/exits
+                    pass
                 elif art_cls == 901:
                     discounts_ils += ils
                     d_lbl = _normalize_sb_hebrew_label(ctext) or "שובר / הנחה"
@@ -3359,9 +3366,9 @@ def fetch_online_daily_report(project_number, ip, port, target_date=None, end_da
         # Paid vehicles count = strictly POS Cash + Credit (LAMOUNT > 0)
         total_paid_vehicles = (cash_cnt + credit_cnt) if (cash_cnt + credit_cnt) > 0 else pos_paid_cnt
 
-        best_open_b = udb_open_b
+        best_open_b = udb_open_b_3_13 if udb_open_b_3_13 > 0 else udb_open_b
         report["traffic"]["barrier_manual_opens"] = best_open_b
-        report["traffic"]["udb_barrier_opens"] = udb_open_b
+        report["traffic"]["udb_barrier_opens"] = best_open_b
         report["traffic"]["tsethelp_barrier_opens"] = 0
         report["traffic"]["user_audit_actions"] = ua_cnt
 
