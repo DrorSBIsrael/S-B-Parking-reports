@@ -2299,7 +2299,7 @@ def get_user_redirect_url(email, username=None):
                 return '/mobile-parking-controller'
             elif code_type_lower.replace('-', '_') == 'tenant_manager':
                 return '/tenant-manager'
-            elif code_type_lower.replace('-', '_') in ('parking_control_manager', 'control_parking', 'parking_controller'):
+            elif code_type_lower.replace('-', '_') in ('parking_control_manager', 'control_parking', 'attendant_parking', 'parking_controller'):
                 return '/parking-control'
             else:
                 return '/dashboard'
