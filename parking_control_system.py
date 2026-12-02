@@ -235,11 +235,48 @@ CONTROL_TOKEN_MAX_AGE_SEC = 30 * 60  # 30 minutes max session lifetime for infor
 ALLOWED_CONTROL_CODE_TYPES = (
     'parking_control_manager',
     'control_parking',
+    'attendant_parking',
     'parking_controller',
     'mobile_controller',
     'parking_manager',
     'master'
 )
+
+ATTENDANT_RESTRICTED_CODE_TYPES = (
+    'attendant_parking',
+)
+
+def _get_control_access_profile(user_obj):
+    """
+    מחזיר את פרופיל ההרשאות והטאבים המותרים עבור המשתמש:
+    - control_parking (וכל מנהל חניון): כל 4 המסכים ['ops', 'counters', 'companies', 'search']
+    - Attendant_parking (בקר חניון מוגבל): רק 2 מסכים ['ops', 'search'] (יחידות וחיפוש רכב בלבד, ללא דוחות ומנויים)
+    """
+    if not user_obj:
+        return {
+            'is_attendant': False,
+            'control_role': 'control_parking',
+            'role_label_he': 'מנהל חניון',
+            'allowed_tabs': ['ops', 'counters', 'companies', 'search']
+        }
+    ct = str(user_obj.get('code_type') or '').strip().lower().replace('-', '_').replace(' ', '_')
+    rl = str(user_obj.get('role') or '').strip().lower().replace('-', '_').replace(' ', '_')
+    if ct in ATTENDANT_RESTRICTED_CODE_TYPES or rl in ATTENDANT_RESTRICTED_CODE_TYPES:
+        return {
+            'is_attendant': True,
+            'control_role': 'Attendant_parking',
+            'role_label_he': 'בקר חניון',
+            'allowed_tabs': ['ops', 'search']
+        }
+    return {
+        'is_attendant': False,
+        'control_role': 'control_parking',
+        'role_label_he': 'מנהל חניון',
+        'allowed_tabs': ['ops', 'counters', 'companies', 'search']
+    }
+
+def _is_attendant_user(user_obj):
+    return _get_control_access_profile(user_obj)['is_attendant']
 
 def _create_control_token(user_id, phone_number, project_number):
     secret = (os.getenv('SECRET_KEY') or 'sb-parking-control-secret-2026').encode('utf-8')
@@ -303,8 +340,8 @@ def _find_control_users_by_phone_or_code(phone_raw=None, initial_code=None):
             all_users = res.data or []
             for u in all_users:
                 ct = str(u.get('code_type') or '').strip().lower().replace('-', '_').replace(' ', '_')
-                role = str(u.get('role') or '').strip().lower()
-                is_allowed_type = (ct in ALLOWED_CONTROL_CODE_TYPES) or (role in ('admin', 'master', 'mobile_controller', 'parking_control_manager'))
+                role = str(u.get('role') or '').strip().lower().replace('-', '_').replace(' ', '_')
+                is_allowed_type = (ct in ALLOWED_CONTROL_CODE_TYPES) or (role in ('admin', 'master', 'mobile_controller', 'parking_control_manager', 'control_parking', 'attendant_parking'))
                 if not is_allowed_type:
                     continue
 
@@ -363,8 +400,15 @@ def _find_control_users_by_phone_or_code(phone_raw=None, initial_code=None):
         except Exception as e:
             print(f"Error searching local control users: {e}")
 
-    # Prioritize parking_control_manager first
-    matched.sort(key=lambda x: 0 if str(x.get('code_type') or '').strip().lower() == 'parking_control_manager' else 1)
+    # Prioritize full manager (control_parking / parking_control_manager) before attendant_parking if both exist
+    def _sort_prio(u_rec):
+        ct_v = str(u_rec.get('code_type') or '').strip().lower().replace('-', '_').replace(' ', '_')
+        if ct_v in ('control_parking', 'parking_control_manager'):
+            return 0
+        if ct_v in ATTENDANT_RESTRICTED_CODE_TYPES:
+            return 2
+        return 1
+    matched.sort(key=_sort_prio)
     return matched
 
 def _get_authenticated_control_user():
@@ -2333,6 +2377,8 @@ def api_control_verify_otp():
         reason=f"כניסה מאובטחת לאפליקציית תפעול חניון ({active_p_name}) באמצעות קוד וואטסאפ"
     )
 
+    access_prof = _get_control_access_profile(specific_user)
+
     return jsonify({
         'success': True,
         'auth_token': auth_token,
@@ -2343,6 +2389,9 @@ def api_control_verify_otp():
             'email': specific_user.get('email'),
             'phone_number': display_il_phone(clean_p),
             'code_type': specific_user.get('code_type'),
+            'control_role': access_prof['control_role'],
+            'role_label_he': access_prof['role_label_he'],
+            'allowed_tabs': access_prof['allowed_tabs'],
             'project_number': active_proj,
             'parking_name': active_p_name,
             'project_name': active_p_name,
@@ -2383,6 +2432,8 @@ def api_control_switch_parking():
     session['control_active_project'] = target_proj
     new_token = _create_control_token(uid, clean_p, target_proj)
 
+    sw_access_prof = _get_control_access_profile(specific_user)
+
     return jsonify({
         'success': True,
         'auth_token': new_token,
@@ -2394,6 +2445,9 @@ def api_control_switch_parking():
             'email': specific_user.get('email') or user.get('email'),
             'phone_number': display_il_phone(clean_p),
             'code_type': specific_user.get('code_type') or user.get('code_type'),
+            'control_role': sw_access_prof['control_role'],
+            'role_label_he': sw_access_prof['role_label_he'],
+            'allowed_tabs': sw_access_prof['allowed_tabs'],
             'project_number': target_proj,
             'parking_name': p_name,
             'company_list': chosen_opt.get('company_list') or specific_user.get('company_list') or 'ALL'
@@ -2444,6 +2498,8 @@ def api_control_overview():
     lanes = get_parking_geometry_and_states(proj, ip, port, force_refresh=force)
     audit_events = get_recent_local_audit_events(proj, limit=30)
 
+    ov_access_prof = _get_control_access_profile(user)
+
     return jsonify({
         'success': True,
         'project_number': proj,
@@ -2455,6 +2511,9 @@ def api_control_overview():
             'username': user.get('username') if user else 'DrorControl',
             'phone_number': display_il_phone((user.get('phone_number') if user else '') or ''),
             'code_type': user.get('code_type') if user else 'control_parking',
+            'control_role': ov_access_prof['control_role'],
+            'role_label_he': ov_access_prof['role_label_he'],
+            'allowed_tabs': ov_access_prof['allowed_tabs'],
             'project_number': proj,
             'parking_name': p_name,
             'company_list': (user.get('company_list') if user else 'ALL') or 'ALL'
@@ -3828,6 +3887,8 @@ def api_control_get_counters():
     hdr_token = request.headers.get('X-Control-Token') or request.args.get('auth_token') or request.args.get('token')
     if not user and not hdr_token:
         return jsonify({'success': False, 'message': 'לא מחובר'}), 401
+    if _is_attendant_user(user):
+        return jsonify({'success': False, 'message': 'אין הרשאה לצפייה בנתוני חניון ודוחות'}), 403
 
     proj = str(
         request.args.get('project_number')
@@ -3864,6 +3925,8 @@ def api_control_get_daily_report():
     hdr_token = request.headers.get('X-Control-Token') or request.args.get('auth_token') or request.args.get('token')
     if not user and not hdr_token:
         return jsonify({'success': False, 'message': 'לא מחובר'}), 401
+    if _is_attendant_user(user):
+        return jsonify({'success': False, 'message': 'אין הרשאה לצפייה בדוחות כספיים'}), 403
 
     proj = str(
         request.args.get('project_number')
@@ -3889,6 +3952,8 @@ def api_control_update_counter():
     user = _get_authenticated_control_user()
     if not user:
         return jsonify({'success': False, 'message': 'לא מחובר'}), 401
+    if _is_attendant_user(user):
+        return jsonify({'success': False, 'message': 'אין הרשאה לעדכון מוני חניון'}), 403
 
     data = request.get_json(silent=True) or {}
     proj = str(data.get('project_number') or user.get('active_project_number') or user.get('project_number') or '')
@@ -3942,6 +4007,8 @@ def api_control_get_companies():
     user = _get_authenticated_control_user()
     if not user:
         return jsonify({'success': False, 'message': 'לא מחובר'}), 401
+    if _is_attendant_user(user):
+        return jsonify({'success': False, 'message': 'אין הרשאה לצפייה בחברות ומנויים'}), 403
 
     proj = str(request.args.get('project_number') or user.get('active_project_number') or user.get('project_number') or '')
     conn = _get_parking_conn(proj)
@@ -3997,6 +4064,8 @@ def api_control_get_company_subscribers(contract_id):
     user = _get_authenticated_control_user()
     if not user:
         return jsonify({'success': False, 'message': 'לא מחובר'}), 401
+    if _is_attendant_user(user):
+        return jsonify({'success': False, 'message': 'אין הרשאה לצפייה במנויים'}), 403
 
     proj = str(request.args.get('project_number') or user.get('active_project_number') or user.get('project_number') or '')
     conn = _get_parking_conn(proj)
@@ -4175,6 +4244,8 @@ def api_control_update_subscriber():
     user = _get_authenticated_control_user()
     if not user:
         return jsonify({'success': False, 'message': 'לא מחובר'}), 401
+    if _is_attendant_user(user):
+        return jsonify({'success': False, 'message': 'אין הרשאה לעדכון מנויים'}), 403
 
     data = request.get_json(silent=True) or {}
     proj = str(data.get('project_number') or user.get('active_project_number') or user.get('project_number') or '')
@@ -4381,6 +4452,8 @@ def api_control_create_subscriber():
     user = _get_authenticated_control_user()
     if not user:
         return jsonify({'success': False, 'message': 'לא מחובר'}), 401
+    if _is_attendant_user(user):
+        return jsonify({'success': False, 'message': 'אין הרשאה להוספת מנויים'}), 403
 
     data = request.get_json(silent=True) or {}
     proj = str(data.get('project_number') or user.get('active_project_number') or user.get('project_number') or '')
@@ -4627,6 +4700,8 @@ def api_control_update_company_quota():
     user = _get_authenticated_control_user()
     if not user:
         return jsonify({'success': False, 'message': 'לא מחובר'}), 401
+    if _is_attendant_user(user):
+        return jsonify({'success': False, 'message': 'אין הרשאה לעדכון מכסות חברה'}), 403
 
     data = request.get_json(silent=True) or {}
     proj = str(data.get('project_number') or user.get('active_project_number') or user.get('project_number') or '')
