@@ -768,36 +768,66 @@ def decode_single_state_20bytes(hex_str):
                 active_ids.add(stat_id)
 
     STATE_LABELS_HE = {
-        1: "תקין ובפעולה",
-        2: "בקר אזורי מנותק (Offline)",
-        3: "תקלת חשמל",
-        4: "דלת עמדה פתוחה",
-        5: "פריצת מחסום (Forced Entry)",
-        6: "עובד במצב עצמאי (Stand-alone)",
-        7: "מחוץ לשירות ידנית",
-        8: "מחוץ לשירות - באתחול",
-        21: "פקק ביציאה (Traffic Jam)",
-        22: "עמדה חסומה / נעולה (Device Blocked)",
-        23: "עמדה במצב שירות טכנאי",
-        69: "זרוע מחסום מורמת זמן רב",
-        70: "מיקום זרוע מחסום שגוי",
-        71: "זרוע מחסום מנותקת / שבורה!",
-        72: "מחסום נעול במצב פתוח (Barrier Raised Locked)",
-        80: "חניון מלא (Occupied)",
-        82: "תקלת מדפסת יומן",
-        83: "נגמר נייר במדפסת יומן",
-        84: "נייר עומד להיגמר במדפסת",
-        86: "תקלת מדפסת קבלות",
-        87: "נגמר נייר במדפסת קבלות",
-        88: "נייר קבלות עומד להיגמר",
-        89: "קופסת איסוף כרטיסים מלאה",
-        93: "נגמרו כרטיסים במחסנית 1",
-        96: "מעט כרטיסים במחסנית 1",
-        97: "מצב מחסום 5 (פתוח קבוע)",
-        101: "מצב מחסום 1 (סגור קבוע)",
-        102: "מסוף אשראי חיצוני לא זמין",
-        151: "תצוגה מחוץ לשירות",
-        152: "מסוף אשראי (EPT) מחוץ לשירות"
+        1: ("תקין ובפעולה", "ok", "✅"),
+        2: ("בקר אזורי מנותק (Offline)", "critical", "📡"),
+        3: ("תקלת אספקת חשמל!", "critical", "⚡"),
+        4: ("דלת היחידה פתוחה!", "warning", "🚪"),
+        5: ("פריצת מחסום (Forced Entry)!", "critical", "🚨"),
+        6: ("יחידה פועלת במצב עצמאי / מוגבל", "warning", "⚠️"),
+        7: ("מחוץ לשירות ידנית (לא פעיל)", "critical", "⛔"),
+        8: ("מחוץ לשירות — באתחול", "critical", "🔄"),
+        9: ("מתח חשמל לא יציב", "warning", "⚡"),
+        20: ("דלת מחסום פתוחה", "warning", "🚪"),
+        21: ("פקק ביציאה (Tailback)", "warning", "🚗"),
+        22: ("עמדה חסומה / נעולה (Device Blocked)", "critical", "🔒"),
+        23: ("עמדה במצב שירות טכנאי / יחידת כספים לא פעילה", "warning", "🛠️"),
+        24: ("פתיחת מחסום אוטומטית על לולאה פעילה", "info", "ℹ️"),
+        25: ("מצלמת LPR מנותקת (Offline)", "warning", "📷"),
+        50: ("דלת קדמית של היחידה פתוחה", "warning", "🚪"),
+        51: ("מכסה עליון של היחידה פתוח", "warning", "🚪"),
+        52: ("דלת עמוד מחסום פתוחה", "warning", "🚪"),
+        53: ("התחממות יתר ביחידה (תקלת קירור)", "critical", "🌡️"),
+        54: ("היחידה עובדת על אל-פסק (UPS)", "warning", "🔋"),
+        69: ("זרוע מחסום מורמת זמן ממושך!", "warning", "🚧"),
+        70: ("מיקום זרוע מחסום שגוי / לא תקין!", "critical", "🚧"),
+        71: ("זרוע מחסום מנותקת / שבורה / חסרה!", "critical", "🚧"),
+        72: ("מחסום נעול במצב פתוח (Barrier Raised Locked)", "warning", "🔓"),
+        80: ("חניון מלא (Full)", "info", "🅿️"),
+        81: ("תקלה במדפסת פיסקלית", "critical", "🖨️"),
+        82: ("תקלה במדפסת יומן", "critical", "🖨️"),
+        83: ("נגמר נייר במדפסת יומן!", "critical", "🖨️"),
+        84: ("מעט נייר במדפסת יומן", "warning", "🖨️"),
+        86: ("תקלה במדפסת קבלות!", "critical", "🖨️"),
+        87: ("נגמר נייר במדפסת קבלות!", "critical", "🖨️"),
+        88: ("חסר / מעט נייר במדפסת קבלות!", "warning", "🖨️"),
+        89: ("פח איסוף כרטיסים מלא!", "warning", "🗑️"),
+        92: ("נגמרו כרטיסים במזין 2!", "critical", "🎫"),
+        93: ("נגמרו כרטיסים במזין 1!", "critical", "🎫"),
+        95: ("חסר / מעט כרטיסים במזין 2", "warning", "🎫"),
+        96: ("חסר / מעט כרטיסים במזין 1", "warning", "🎫"),
+        97: ("מצב מחסום פתוח קבוע", "warning", "🚧"),
+        101: ("מצב מחסום סגור קבוע", "warning", "🔒"),
+        102: ("מסוף אשראי חיצוני לא זמין", "warning", "💳"),
+        103: ("תקלה ביחידת כרטיסים — לא ניתן להפיק כרטיסים!", "critical", "🎫"),
+        104: ("יחידת כרטיסים מגנטיים מחוץ לשירות!", "critical", "🎫"),
+        112: ("יחידת מטבעות מחוץ לשירות", "critical", "🪙"),
+        122: ("תקלת קופסת מטבעות / חסרה", "critical", "🪙"),
+        123: ("תקלה במקבל מטבעות", "critical", "🪙"),
+        127: ("שגיאת תקשורת עם קורא מסוף", "warning", "📡"),
+        129: ("מסוף אשראי לא מוכן לעבודה", "warning", "💳"),
+        130: ("קופסת מטבעות מלאה 100%!", "critical", "🪙"),
+        131: ("קופסת מטבעות מלאה 90%", "warning", "🪙"),
+        136: ("חסר עודף במכונה", "warning", "🪙"),
+        139: ("מעט שטרות במחסנית עודף", "warning", "💵"),
+        140: ("קופסת שטרות מלאה 100%!", "critical", "💵"),
+        141: ("קופסת שטרות מלאה 90%", "warning", "💵"),
+        143: ("קופסת שטרות תקולה / חסרה", "critical", "💵"),
+        144: ("תקלה פנימית ביחידת שטרות", "critical", "💵"),
+        150: ("תקלת תקשורת פנימית (CAN-BUS)", "critical", "🔌"),
+        151: ("צג היחידה לא תקין (Display NOK)", "warning", "🖥️"),
+        152: ("מסוף אשראי (EPT) מחוץ לשירות!", "critical", "💳"),
+        157: ("מאגר רישומים מלא", "warning", "💾"),
+        158: ("שגיאת רישום/סליקה", "warning", "⚠️")
     }
 
     is_locked = (22 in active_ids) or (72 in active_ids) or (97 in active_ids) or (101 in active_ids)
@@ -806,8 +836,13 @@ def decode_single_state_20bytes(hex_str):
 
     warnings = []
     for sid in sorted(active_ids):
-        if sid != 1 and sid in STATE_LABELS_HE:
-            warnings.append({"id": sid, "text": STATE_LABELS_HE[sid]})
+        if sid == 1:
+            continue
+        if sid in STATE_LABELS_HE:
+            lbl, sev, ico = STATE_LABELS_HE[sid]
+            warnings.append({"id": sid, "text": lbl, "severity": sev, "icon": ico})
+        else:
+            warnings.append({"id": sid, "text": f"התראת יחידה (קוד {sid})", "severity": "warning", "icon": "⚠️"})
 
     return {
         "active_states": sorted(active_ids),
@@ -816,6 +851,90 @@ def decode_single_state_20bytes(hex_str):
         "is_out_of_order": is_out_of_order,
         "warnings": warnings
     }
+
+DEVICE_STATE_NAMES_MAP = {
+    1: ("תקין", "green"),
+    2: ("שינוי ידני", "blue"),
+    3: ("דרושה תחזוקה", "yellow"),
+    4: ("אזהרה", "yellow"),
+    5: ("תפקוד חלקי", "orange"),
+    6: ("מחוץ לשירות", "red"),
+    7: ("פריצת מחסום!", "red"),
+    8: ("נתק תקשורת", "red")
+}
+
+def _fetch_single_unit_health(ip, port, unit_str):
+    """
+    שולף בזמן אמת מ-DeviceControlWebService/lastevents/200 את מצב התקינות והאזהרות של יחידה בודדת.
+    """
+    u_clean = str(unit_str or "").strip()
+    if not ip or not u_clean:
+        return None
+    ev_res = make_sb_request("GET", ip, port, "/DeviceControlWebService/lastevents/200", timeout=3.5)
+    if ev_res["status"] != 200 or not ev_res["data"]:
+        return None
+    try:
+        ev_xml = re.sub(r'\sxmlns="[^"]+"', '', ev_res["data"].decode("utf-8", errors="replace"))
+        ev_root = ET.fromstring(ev_xml)
+        all_ev = ev_root.findall(".//event")
+        found_latest = None
+        recent_events = []
+        for ev in reversed(all_ev):
+            fdn = (ev.findtext("field-device-number") or "").strip()
+            if fdn != u_clean:
+                continue
+            d_state = (ev.findtext("device-state") or "").strip()
+            s_state = (ev.findtext("device-single-state") or ev.findtext("single-state") or "").strip()
+            dyn_state = (ev.findtext("device-high-dyn-state") or "").strip()
+            ev_txt = (ev.findtext("event-text") or ev.findtext("text") or "").strip()
+            ev_time = (ev.findtext("event-date-time") or ev.findtext("time") or "").strip()
+            alarm_val = (ev.findtext("alarm") or "0").strip()
+            fmt_t = ev_time
+            if len(ev_time) == 14 and ev_time.isdigit():
+                fmt_t = f"{ev_time[8:10]}:{ev_time[10:12]}:{ev_time[12:14]} ({ev_time[6:8]}/{ev_time[4:6]})"
+            if found_latest is None:
+                found_latest = {
+                    "device_state": int(d_state) if d_state.isdigit() else 1,
+                    "single_state_hex": s_state,
+                    "high_dyn_hex": dyn_state,
+                    "last_event_time": fmt_t
+                }
+            if ev_txt and len(recent_events) < 6:
+                recent_events.append({
+                    "time": fmt_t,
+                    "text": ev_txt,
+                    "alarm": alarm_val == "1"
+                })
+        if found_latest is None:
+            return None
+        st_code = found_latest["device_state"]
+        st_label, st_color = DEVICE_STATE_NAMES_MAP.get(st_code, ("פעיל", "green"))
+        decoded_single = decode_single_state_20bytes(found_latest.get("single_state_hex", ""))
+        dyn_hex = found_latest.get("high_dyn_hex", "")
+        barrier_raised_dyn = False
+        loop_taken_dyn = False
+        if dyn_hex and len(dyn_hex) >= 4:
+            try:
+                dyn_int = int(dyn_hex, 16)
+                barrier_raised_dyn = bool(dyn_int & 0x0001)
+                loop_taken_dyn = bool(dyn_int & 0x0008)
+            except Exception:
+                pass
+        return {
+            "device_state_code": st_code,
+            "device_state_label": "נעול / חסום" if decoded_single["is_locked"] else st_label,
+            "device_state_color": "orange" if decoded_single["is_locked"] else st_color,
+            "is_locked": decoded_single["is_locked"],
+            "is_barrier_open": decoded_single["is_barrier_open"] or barrier_raised_dyn,
+            "is_loop_occupied": loop_taken_dyn,
+            "is_out_of_order": decoded_single["is_out_of_order"] or (st_code in (6, 8)),
+            "warnings": decoded_single["warnings"],
+            "active_states": decoded_single["active_states"],
+            "recent_events": recent_events,
+            "last_event_time": found_latest.get("last_event_time", "")
+        }
+    except Exception:
+        return None
 
 def get_parking_geometry_and_states(project_number, ip, port, force_refresh=False):
     """
@@ -904,7 +1023,7 @@ def get_parking_geometry_and_states(project_number, ip, port, force_refresh=Fals
             cache_age = 9999
 
     def _fetch_last_events():
-        ev_res = make_sb_request("GET", ip, port, "/DeviceControlWebService/lastevents/150", timeout=3.5)
+        ev_res = make_sb_request("GET", ip, port, "/DeviceControlWebService/lastevents/200", timeout=3.5)
         if ev_res["status"] == 200 and ev_res["data"]:
             try:
                 ev_xml = re.sub(r'\sxmlns="[^"]+"', '', ev_res["data"].decode("utf-8", errors="replace"))
@@ -2550,16 +2669,26 @@ def api_control_lane_detail(unit):
     port = conn.get('port', 8443)
     u_str = str(unit).strip()
 
-    # 1. Query /vehicle-api/last-plate.jsp?unit={unit} on demand for this single lane
+    # 1. Query /vehicle-api/last-plate.jsp?unit={unit} AND live unit health/warnings in parallel
     plate_data = {}
-    lp_res = make_sb_request("GET", ip, port, "/vehicle-api/last-plate.jsp", params={"unit": u_str}, timeout=3.5)
-    if lp_res["status"] == 200 and lp_res["data"]:
-        try:
-            parsed_lp = json.loads(lp_res["data"].decode("utf-8", errors="replace"))
-            if parsed_lp.get("plate"):
-                plate_data = parsed_lp
-        except Exception:
-            pass
+    unit_health = None
+
+    def _get_plate_job():
+        lp_res = make_sb_request("GET", ip, port, "/vehicle-api/last-plate.jsp", params={"unit": u_str}, timeout=3.5)
+        if lp_res["status"] == 200 and lp_res["data"]:
+            try:
+                parsed_lp = json.loads(lp_res["data"].decode("utf-8", errors="replace"))
+                if parsed_lp.get("plate"):
+                    return parsed_lp
+            except Exception:
+                pass
+        return {}
+
+    with ThreadPoolExecutor(max_workers=2) as ex_ld:
+        f_lp = ex_ld.submit(_get_plate_job)
+        f_hl = ex_ld.submit(_fetch_single_unit_health, ip, port, u_str)
+        plate_data = f_lp.result() or {}
+        unit_health = f_hl.result()
 
     # 2. If last-plate.jsp returned no_vehicle (because loop 15 is not currently occupied), fetch the last vehicle on this lane from UDBIDENTDATA
     if (not plate_data or not plate_data.get("plate")) and u_str.isdigit():
@@ -2636,7 +2765,7 @@ def api_control_lane_detail(unit):
         cell_num = request.args.get("cell") or "1"
         screen_price = get_device_display_price(ip, port, cell_num, u_str)
 
-    return jsonify({
+    resp_payload = {
         "success": True,
         "unit": u_str,
         "direction": direction,
@@ -2646,8 +2775,22 @@ def api_control_lane_detail(unit):
         "source_file": source_file,
         "vehicle": vehicle_info,
         "screen_price": screen_price,
+        "health": unit_health,
         "history": []
-    })
+    }
+    if isinstance(unit_health, dict):
+        resp_payload.update({
+            "device_state_code": unit_health.get("device_state_code", 1),
+            "device_state_label": unit_health.get("device_state_label", "תקין"),
+            "device_state_color": unit_health.get("device_state_color", "green"),
+            "is_locked": unit_health.get("is_locked", False),
+            "is_barrier_open": unit_health.get("is_barrier_open", False),
+            "is_loop_occupied": unit_health.get("is_loop_occupied", False),
+            "is_out_of_order": unit_health.get("is_out_of_order", False),
+            "warnings": unit_health.get("warnings", []),
+            "recent_events": unit_health.get("recent_events", [])
+        })
+    return jsonify(resp_payload)
 
 @parking_control_bp.route('/api/parking-control/device-price/<unit>', methods=['GET'])
 def api_control_get_device_price(unit):
