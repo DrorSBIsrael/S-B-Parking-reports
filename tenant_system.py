@@ -1844,6 +1844,9 @@ _wa_bulk_stats = {
 def send_whatsapp_message(phone_number, text_message):
     """שליחת הודעת וואטסאפ דרך GreenAPI הקיים במערכת."""
     try:
+        if _is_apple_review_phone(phone_number):
+            print(f"[WhatsApp Skipped - Apple Review Sandbox] To {phone_number}")
+            return True, "Apple review account - WhatsApp skipped"
         import whatsapp_service
         green_id = whatsapp_service.GREEN_API_ID
         green_token = whatsapp_service.GREEN_API_TOKEN
@@ -3465,11 +3468,116 @@ def tenant_app_smart_redirect():
 def tenant_portal_page():
     return render_template('tenant_portal.html')
 
+APPLE_REVIEW_PHONE = '972500000000'
+APPLE_REVIEW_OTP = '123456'
+APPLE_REVIEW_PROJECT = 'APPLE_DEMO'
+APPLE_REVIEW_PARKING_NAME = 'Demo Tower Parking / מגדל הדגמה'
+_apple_review_lock = threading.Lock()
+
+def _is_apple_review_phone(phone):
+    return clean_il_phone(phone) == APPLE_REVIEW_PHONE
+
+def _ensure_apple_review_sandbox():
+    """מקים ומבטיח חשבון בדיקה מלא ופעיל (Standalone) עבור צוות Apple App Review ללא השפעה על חניונים אמיתיים."""
+    with _apple_review_lock:
+        b_set = TenantStore.get_building_settings(APPLE_REVIEW_PROJECT)
+        if not b_set.get('parking_name') or int(b_set.get('standalone_mode') or 0) != 1:
+            TenantStore.save_building_settings(
+                project_number=APPLE_REVIEW_PROJECT,
+                parking_name=APPLE_REVIEW_PARKING_NAME,
+                max_day=10,
+                max_month=60,
+                check_interval=30,
+                reminder_mins=30,
+                parking_lat=32.0853,
+                parking_lng=34.7818,
+                parking_address='Tel Aviv',
+                standalone_mode=1,
+                base_credit_hours=24.0,
+                credit_earn_percent=100.0,
+                credit_enforce_active=0
+            )
+
+        tenant = TenantStore.find_tenant_by_phone(APPLE_REVIEW_PHONE, APPLE_REVIEW_PROJECT)
+        if not tenant:
+            tenant = TenantStore.create_tenant(
+                project_number=APPLE_REVIEW_PROJECT,
+                parking_name=APPLE_REVIEW_PARKING_NAME,
+                full_name='Demo Resident',
+                phone_number='0500000000',
+                apartment_number='101',
+                base_max_counter=2,
+                created_by='apple_review_sandbox'
+            )
+
+        local_subs = TenantStore.list_local_subscribers(APPLE_REVIEW_PROJECT, '101')
+        if not local_subs:
+            TenantStore.upsert_local_subscribers_for_apartment(APPLE_REVIEW_PROJECT, '101', [
+                {
+                    'first_name': 'Demo',
+                    'family_name': 'Resident',
+                    'parking_spot': '12A',
+                    'lpn1': '12345678',
+                    'lpn2': '87654321',
+                    'lpn3': ''
+                },
+                {
+                    'first_name': 'Guest',
+                    'family_name': 'Resident',
+                    'parking_spot': '14B',
+                    'lpn1': '23456789',
+                    'lpn2': '',
+                    'lpn3': ''
+                }
+            ])
+
+        existing_shares = TenantStore.list_shares(APPLE_REVIEW_PROJECT, active_only=True)
+        neighbor_shares = [s for s in existing_shares if str(s.get('owner_apartment') or '') != '101']
+        if not neighbor_shares:
+            TenantStore.create_share({
+                'project_number': APPLE_REVIEW_PROJECT,
+                'owner_tenant_id': None,
+                'owner_name': 'Cohen Family (Apt 204)',
+                'owner_apartment': '204',
+                'spots_offered': 3,
+                'parking_spot_number': '25C',
+                'share_target_type': 'POOL',
+                'target_apartment': None,
+                'schedule_type': 'WEEKLY',
+                'days_of_week': '0,1,2,3,4,5,6',
+                'specific_date': '',
+                'end_date': '',
+                'publish_mode': 'IMMEDIATE',
+                'start_time': '00:00',
+                'end_time': '23:59'
+            })
+            TenantStore.create_share({
+                'project_number': APPLE_REVIEW_PROJECT,
+                'owner_tenant_id': None,
+                'owner_name': 'Levi Family (Apt 305)',
+                'owner_apartment': '305',
+                'spots_offered': 3,
+                'parking_spot_number': '31A',
+                'share_target_type': 'APT',
+                'target_apartment': '101',
+                'schedule_type': 'WEEKLY',
+                'days_of_week': '0,1,2,3,4,5,6',
+                'specific_date': '',
+                'end_date': '',
+                'publish_mode': 'IMMEDIATE',
+                'start_time': '00:00',
+                'end_time': '23:59'
+            })
+        return tenant
+
 @tenant_bp.route('/api/tenant/building-info', methods=['GET'])
 def api_tenant_building_info():
     """מחזיר שם ולוגו של הבניין לפי project או phone (להצגת הלוגו כבר במסך הכניסה)."""
     proj = request.args.get('project')
     phone = request.args.get('phone')
+    if not proj and phone and _is_apple_review_phone(phone):
+        _ensure_apple_review_sandbox()
+        proj = APPLE_REVIEW_PROJECT
     if not proj and phone:
         t = TenantStore.find_tenant_by_phone(phone)
         if t:
@@ -3652,6 +3760,18 @@ def api_tenant_send_otp():
     project_number = data.get('project_number')
     tenant_id_req = data.get('tenant_id')
 
+    if _is_apple_review_phone(phone):
+        review_tenant = _ensure_apple_review_sandbox()
+        _otp_fail_tracker.pop(APPLE_REVIEW_PHONE, None)
+        expires_iso = (get_il_now() + timedelta(hours=24)).isoformat()
+        TenantStore.save_otp(review_tenant['id'], APPLE_REVIEW_OTP, expires_iso)
+        return jsonify({
+            'success': True,
+            'selected_project': APPLE_REVIEW_PROJECT,
+            'selected_tenant_id': review_tenant['id'],
+            'message': 'Please enter your 6-digit verification code.'
+        })
+
     matches = TenantStore.find_tenants_by_phone(phone, project_number)
     if tenant_id_req:
         matches = [m for m in matches if str(m.get('id')) == str(tenant_id_req)] or matches
@@ -3727,6 +3847,36 @@ def api_tenant_verify_otp():
     tenant_id_req = data.get('tenant_id')
 
     clean_p = clean_il_phone(phone)
+
+    if _is_apple_review_phone(phone):
+        review_tenant = _ensure_apple_review_sandbox()
+        if code != APPLE_REVIEW_OTP:
+            return jsonify({'success': False, 'message': 'קוד האימות שגוי / Invalid verification code'})
+        t_proj = APPLE_REVIEW_PROJECT
+        b_set = TenantStore.get_building_settings(t_proj, APPLE_REVIEW_PARKING_NAME)
+        resolved_p_name = b_set.get('parking_name') or APPLE_REVIEW_PARKING_NAME
+        session['tenant_user_id'] = review_tenant['id']
+        session['tenant_project_number'] = t_proj
+        session['tenant_apartment'] = str(review_tenant['apartment_number'])
+        session['tenant_phone_number'] = APPLE_REVIEW_PHONE
+        session['tenant_last_activity'] = time.time()
+        session.permanent = True
+        auth_token = _create_tenant_mobile_token(review_tenant['id'], APPLE_REVIEW_PHONE, t_proj)
+        return jsonify({
+            'success': True,
+            'auth_token': auth_token,
+            'parkings_options': [],
+            'tenant': {
+                'id': review_tenant['id'],
+                'full_name': review_tenant['full_name'],
+                'phone_number': display_il_phone(APPLE_REVIEW_PHONE),
+                'apartment_number': review_tenant['apartment_number'],
+                'project_number': t_proj,
+                'parking_name': resolved_p_name,
+                'is_demo_viewer': False
+            }
+        })
+
     now_ts = time.time()
     fail_info = _otp_fail_tracker.get(clean_p)
     if fail_info and now_ts < fail_info.get('locked_until', 0):
@@ -4451,7 +4601,7 @@ def api_tenant_share_spot():
         })
 
     # אם שוחררה חניה במיוחד עבור דירה ספציפית, שלח לה הודעת וואטסאפ עם מספר החניה!
-    if share_target_type == 'APT' and target_apartment:
+    if share_target_type == 'APT' and target_apartment and str(tenant['project_number']) != APPLE_REVIEW_PROJECT:
         all_tenants = TenantStore.list_tenants(tenant['project_number'])
         spot_txt = f" (חניה מס׳: *{parking_spot_number}*)" if parking_spot_number else ""
         date_span_txt = ""
