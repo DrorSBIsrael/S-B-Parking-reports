@@ -586,14 +586,16 @@ _image_bytes_cache = {}
 _cache_lock = threading.Lock()
 
 COMMANDS_MAP = {
-    "OPEN": (42250, "פתיחת מחסום ידנית (HAND_OPEN)"),
-    "CLOSE": (42251, "סגירת מחסום ידנית (HAND_CLOSE)"),
-    "LOCK_BARRIER": (42254, "נעילת מחסום פתוח/קבוע (BLOCK_CLOSED)"),
-    "UNLOCK_BARRIER": (42255, "שחרור נעילת מחסום (UNBLOCK_CLOSED)"),
-    "BLOCK_DEVICE": (41228, "נעילת/חסימת עמדה (EV_DEVICE_BLOCKED)"),
-    "UNBLOCK_DEVICE": (41229, "שחרור חסימת עמדה (EV_DEVICE_NOT_BLOCKED)"),
-    "OUT_OF_ORDER": (44545, "הוצאת עמדה משירות (OUT_OF_ORDER)"),
-    "IN_ORDER": (44546, "החזרת עמדה לשירות (IN_ORDER)"),
+    "OPEN": (42250, "פתיחת מחסום ידנית (0xA50A)"),
+    "CLOSE": (42251, "סגירת מחסום ידנית (0xA50B)"),
+    "LOCK_BARRIER": (42240, "נעילת מחסום (0xA500)"),
+    "UNLOCK_BARRIER": (42241, "שחרור נעילת מחסום (0xA501)"),
+    "BLOCK_DEVICE": (41216, "חסימת מסוף / הוצאה משירות (0xA100)"),
+    "UNBLOCK_DEVICE": (41217, "שחרור מסוף / החזרה לפעילות (0xA101)"),
+    "OUT_OF_ORDER": (41216, "הוצאת עמדה משירות (0xA100)"),
+    "IN_ORDER": (41217, "החזרת עמדה לשירות (0xA101)"),
+    "JAM_ON": (44545, "מצב פקק תנועה (0xAE01)"),
+    "JAM_OFF": (44546, "ביטול מצב פקק תנועה (0xAE02)"),
     "RETRIGGER_LPR": (42469, "קריאת מצלמת LPR מחדש (RETRIGGER_LPR)"),
     "CANCEL_PAYMENT": (42468, "ביטול תהליך תשלום בעמדה (CANCEL_PAYMENT)")
 }
@@ -4519,6 +4521,36 @@ def api_control_update_subscriber():
                     vu_el = ET.SubElement(ident_el, f'{{{ns_uri}}}validUntil')
                 vu_el.text = _format_sb_date(vu_ymd, vu_el.text, is_end=True)
 
+        # Update Usage Profile if requested
+        req_prof_id = str(data.get('profile_id') or '').strip()
+        req_prof_name = str(data.get('profile_name') or '').strip()
+        if req_prof_id and ident_el is not None:
+            if not req_prof_name:
+                try:
+                    pr_res = make_sb_request("GET", ip, port, "/CustomerMediaWebService/usageprofiles", headers={"Accept": "application/xml"}, timeout=5)
+                    if pr_res["status"] == 200 and pr_res["data"]:
+                        p_xml = re.sub(r'\sxmlns="[^"]+"', '', pr_res["data"].decode("utf-8", errors="replace"))
+                        p_root = ET.fromstring(p_xml)
+                        for up in p_root.findall(".//usageProfile"):
+                            if _clean_sb_val(up.findtext("id", "")) == req_prof_id:
+                                req_prof_name = _clean_sb_val(up.findtext("name", ""))
+                                break
+                except Exception:
+                    pass
+            up_el = ident_el.find('ns:usageProfile', ns)
+            if up_el is None:
+                up_el = ET.SubElement(ident_el, f'{{{ns_uri}}}usageProfile')
+            up_el.set('href', f'/usageProfile/{req_prof_id}')
+            up_id_el = up_el.find('ns:id', ns)
+            if up_id_el is None:
+                up_id_el = ET.SubElement(up_el, f'{{{ns_uri}}}id')
+            up_id_el.text = req_prof_id
+            if req_prof_name:
+                up_nm_el = up_el.find('ns:name', ns)
+                if up_nm_el is None:
+                    up_nm_el = ET.SubElement(up_el, f'{{{ns_uri}}}name')
+                up_nm_el.text = req_prof_name
+
         # Update Memo & MatchCode
         if 'memo' in data:
             memo_el = root.find('ns:memo', ns)
@@ -4569,6 +4601,7 @@ def api_control_update_subscriber():
             add_park_transaction(ip, port, comp_id, "entry", last_entry_dev, cell=last_comp_id, facility_id=last_fac_id)
 
         vu_audit = str(data.get('valid_until') or '').strip()[:10]
+        prof_audit = f" | פרופיל: {req_prof_name or req_prof_id} (#{req_prof_id})" if req_prof_id else ""
         record_local_audit_event(
             project_number=proj,
             parking_name=p_name,
@@ -4576,7 +4609,7 @@ def api_control_update_subscriber():
             action_type="SUBSCRIBER_UPDATE",
             unit=f"חברה {contract_id} / מנוי {subscriber_id}",
             plate=new_lpn1,
-            reason=f"עדכון מנוי {comp_id}: {data.get('first_name', '')} {data.get('last_name', '')} | רכבים: {new_lpn1}, {new_lpn2}, {new_lpn3}" + (f" | תוקף עד: {vu_audit}" if vu_audit else ""),
+            reason=f"עדכון מנוי {comp_id}: {data.get('first_name', '')} {data.get('last_name', '')} | רכבים: {new_lpn1}, {new_lpn2}, {new_lpn3}" + (f" | תוקף עד: {vu_audit}" if vu_audit else "") + prof_audit,
             sb_cmd_ok=ok
         )
 
