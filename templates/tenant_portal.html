@@ -1234,8 +1234,16 @@
             if (banner) banner.style.display = 'none';
         }
 
+        function getLocalTodayIso() {
+            const now = new Date();
+            const y = now.getFullYear();
+            const m = String(now.getMonth() + 1).padStart(2, '0');
+            const d = String(now.getDate()).padStart(2, '0');
+            return `${y}-${m}-${d}`;
+        }
+
         document.addEventListener('DOMContentLoaded', () => {
-            const todayIso = new Date().toISOString().split('T')[0];
+            const todayIso = getLocalTodayIso();
             document.getElementById('shSpecificDate').value = todayIso;
             const shEndEl = document.getElementById('shEndDate');
             if (shEndEl) shEndEl.value = todayIso;
@@ -1248,22 +1256,31 @@
             // קליטת לינק חכם של בקשת חניה (אם הגענו מקבוצת הוואטסאפ של הבניין)
             captureFulfillRequestFromUrl();
 
-            // הצגה מיידית מהזיכרון המקומי של המכשיר (0.0 שניות המתנה!)
-            try {
-                const cachedRaw = localStorage.getItem('tenant_cached_dashboard');
-                if (cachedRaw) {
-                    const cachedData = JSON.parse(cachedRaw);
-                    if (cachedData && cachedData.success && cachedData.tenant) {
-                        renderDashboardData(cachedData);
-                    }
-                }
-            } catch (e) {}
-
             // בדיקה אם הגענו מקישור מוואטסאפ (עם phone או עם phone + code + project)
             const params = new URLSearchParams(window.location.search);
             const urlPhone = params.get('phone') || localStorage.getItem('tenant_last_phone') || '';
             const urlCode = params.get('code');
             const urlProject = params.get('project') || '';
+
+            // הצגה מיידית מהזיכרון המקומי של המכשיר (0.0 שניות המתנה!) — לא במצב DEMO ולא כשנכנסים מלינק קוד חדש
+            if (!urlCode) {
+                try {
+                    const cachedRaw = localStorage.getItem('tenant_cached_dashboard');
+                    if (cachedRaw) {
+                        const cachedData = JSON.parse(cachedRaw);
+                        const isCachedDemo = Boolean(cachedData?.is_demo_viewer || cachedData?.tenant?.is_demo_viewer || String(cachedData?.tenant?.project_number || '') === 'DEMO');
+                        if (cachedData && cachedData.success && cachedData.tenant && !isCachedDemo) {
+                            renderDashboardData(cachedData);
+                        } else if (isCachedDemo) {
+                            localStorage.removeItem('tenant_cached_dashboard');
+                            if (localStorage.getItem('tenant_selected_project') === 'DEMO') {
+                                localStorage.removeItem('tenant_selected_project');
+                                localStorage.removeItem('tenant_auth_token');
+                            }
+                        }
+                    }
+                } catch (e) {}
+            }
             if (urlProject) {
                 selectedPortalProject = String(urlProject);
                 selectedPortalTenantId = '';
@@ -1666,13 +1683,8 @@
                 const data = await res.json();
                 if (data.success) {
                     if (data.demo_viewer && data.tenant) {
-                        // מספר שאינו במערכת -> כניסה מיידית למצב צפייה בלבד (הדגמה)!
-                        try {
-                            localStorage.setItem('tenant_last_phone', phone);
-                            if (data.auth_token) localStorage.setItem('tenant_auth_token', data.auth_token);
-                            localStorage.setItem('tenant_user_data', JSON.stringify(data.tenant));
-                            localStorage.setItem('tenant_selected_project', 'DEMO');
-                        } catch (e) {}
+                        // מספר שאינו במערכת -> כניסה למצב צפייה בלבד (הדגמה) ללא שמירת טוקן/קאש DEMO קבוע ב-localStorage!
+                        currentTenant = data.tenant;
                         selectedPortalProject = 'DEMO';
                         showPortalAlert(data.message, 'success');
                         loadDashboard();
@@ -2036,9 +2048,11 @@
                 const data = await res.json();
                 if (!data.success) return;
 
-                try {
-                    localStorage.setItem('tenant_cached_dashboard', JSON.stringify(data));
-                } catch (e) {}
+                if (!data.is_demo_viewer && !data.tenant?.is_demo_viewer && String(data.tenant?.project_number || '') !== 'DEMO') {
+                    try {
+                        localStorage.setItem('tenant_cached_dashboard', JSON.stringify(data));
+                    } catch (e) {}
+                }
 
                 renderDashboardData(data);
             } catch (e) {
@@ -2255,8 +2269,11 @@
                     if (!isNaN(expTs) && expTs <= nowMs) return true;
                 }
             } else if (item.end_date && item.end_time) {
-                const expTs = new Date(`${item.end_date}T${item.end_time}:00`).getTime();
-                if (!isNaN(expTs) && expTs <= nowMs) return true;
+                const createdD = String(item.created_at || '').slice(0, 10);
+                if (item.end_date !== createdD) {
+                    const expTs = new Date(`${item.end_date}T${item.end_time}:00`).getTime();
+                    if (!isNaN(expTs) && expTs <= nowMs) return true;
+                }
             }
             return false;
         }
@@ -2303,8 +2320,11 @@
             const openSlots = (slots || []).filter(s => {
                 if (s.is_mine || s.spots_remaining <= 0) return false;
                 if (currentTenant && String(s.owner_apartment) === String(currentTenant.apartment_number)) return false;
-                const endD = s.end_date || s.booking_date;
+                let endD = s.end_date || s.booking_date;
                 if (endD && s.end_time) {
+                    if (endD === s.booking_date && s.start_time && s.end_time <= s.start_time) {
+                        endD = addDaysToIsoDate(s.booking_date, 1);
+                    }
                     const expTs = new Date(`${endD}T${s.end_time}:00`).getTime();
                     if (!isNaN(expTs) && expTs <= nowMs) return false;
                 }
@@ -2408,8 +2428,10 @@
             const share_target_type = document.getElementById('shTargetType').value;
             const target_apartment = document.getElementById('shTargetApt').value.trim();
             const schedule_type = document.getElementById('shScheduleType').value;
-            const specific_date = document.getElementById('shSpecificDate').value;
-            const end_date = document.getElementById('shEndDate') ? document.getElementById('shEndDate').value : specific_date;
+            const specific_date = (schedule_type === 'ONCE') ? document.getElementById('shSpecificDate').value : '';
+            const end_date = (schedule_type === 'ONCE')
+                ? (document.getElementById('shEndDate') ? document.getElementById('shEndDate').value : specific_date)
+                : '';
             const publish_mode = document.getElementById('shPublishMode') ? document.getElementById('shPublishMode').value : 'IMMEDIATE';
             const start_time = document.getElementById('shStartTime').value;
             const end_time = document.getElementById('shEndTime').value;
