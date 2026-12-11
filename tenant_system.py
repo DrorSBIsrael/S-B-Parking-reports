@@ -227,7 +227,19 @@ _sb_circuit_disabled_until = 0
 def _get_raw_supabase():
     """מחזיר את חיבור ה-Supabase עבור טבלאות הליבה הקיימות (user_parkings, parkings)."""
     app_mod = _get_app_module()
-    return getattr(app_mod, 'supabase', None) if app_mod else None
+    sb = getattr(app_mod, 'supabase', None) if app_mod else None
+    if sb is None:
+        sb_url = os.environ.get('SUPABASE_URL') or ''
+        sb_key = os.environ.get('SUPABASE_ANON_KEY') or os.environ.get('SUPABASE_KEY') or ''
+        if sb_url and sb_key and 'your-project-id' not in sb_url:
+            try:
+                from supabase.client import create_client
+                sb = create_client(sb_url, sb_key)
+                if app_mod:
+                    app_mod.supabase = sb
+            except Exception as e:
+                print(f"[TenantStore] Lazy Supabase reconnect failed: {e}")
+    return sb
 
 def _get_supabase():
     """מחזיר את חיבור ה-Supabase עבור טבלאות הדיירים החדשות (עם מנגנון הגנה אם טרם הורץ ה-SQL)."""
@@ -239,7 +251,9 @@ def _get_supabase():
 def _trip_sb_circuit_if_missing(err):
     global _sb_circuit_disabled_until
     err_s = str(err)
-    if 'PGRST205' in err_s or '42P01' in err_s or 'Could not find the table' in err_s or 'getaddrinfo failed' in err_s:
+    print(f"[TenantStore] Supabase error: {err_s[:300]}")
+    # השבתה ל-5 דקות רק אם הטבלה באמת לא קיימת ב-Supabase — לא על שגיאת רשת/DNS רגעית!
+    if 'PGRST205' in err_s or '42P01' in err_s or 'Could not find the table' in err_s:
         _sb_circuit_disabled_until = time.time() + 300
 
 class TenantStore:
@@ -591,31 +605,44 @@ class TenantStore:
         clean_p = clean_il_phone(phone_number)
         if not clean_p:
             return []
+        disp_p = display_il_phone(clean_p)
+        phone_variants = list({p for p in (clean_p, disp_p, str(phone_number or '').strip()) if p})
         results = []
         seen_keys = set()
         sb = _get_supabase()
         if sb:
-            try:
-                q = sb.table('tenant_users').select('*').eq('phone_number', clean_p).eq('is_active', True)
-                if project_number:
-                    q = q.eq('project_number', str(project_number))
-                res = q.order('id', desc=True).execute()
-                if res.data:
-                    for r in res.data:
-                        d = dict(r)
-                        k = (str(d.get('project_number') or ''), str(d.get('apartment_number') or ''))
-                        if k not in seen_keys:
-                            seen_keys.add(k)
-                            results.append(d)
-            except Exception as _sbe:
-                _trip_sb_circuit_if_missing(_sbe)
+            for attempt in range(2):
+                try:
+                    q = sb.table('tenant_users').select('*').in_('phone_number', phone_variants).eq('is_active', True)
+                    if project_number:
+                        q = q.eq('project_number', str(project_number))
+                    res = q.order('id', desc=True).execute()
+                    if res.data:
+                        for r in res.data:
+                            d = dict(r)
+                            k = (str(d.get('project_number') or ''), str(d.get('apartment_number') or ''))
+                            if k not in seen_keys:
+                                seen_keys.add(k)
+                                results.append(d)
+                    break
+                except Exception as _sbe:
+                    _trip_sb_circuit_if_missing(_sbe)
+                    if attempt == 0:
+                        time.sleep(0.25)
         with _db_lock:
             conn = sqlite3.connect(SQLITE_PATH)
             conn.row_factory = sqlite3.Row
+            ph_placeholders = ','.join('?' for _ in phone_variants)
             if project_number:
-                rows = conn.execute("SELECT * FROM tenant_users WHERE phone_number = ? AND project_number = ? AND is_active = 1 ORDER BY id DESC", (clean_p, str(project_number))).fetchall()
+                rows = conn.execute(
+                    f"SELECT * FROM tenant_users WHERE phone_number IN ({ph_placeholders}) AND project_number = ? AND is_active = 1 ORDER BY id DESC",
+                    (*phone_variants, str(project_number))
+                ).fetchall()
             else:
-                rows = conn.execute("SELECT * FROM tenant_users WHERE phone_number = ? AND is_active = 1 ORDER BY id DESC", (clean_p,)).fetchall()
+                rows = conn.execute(
+                    f"SELECT * FROM tenant_users WHERE phone_number IN ({ph_placeholders}) AND is_active = 1 ORDER BY id DESC",
+                    tuple(phone_variants)
+                ).fetchall()
             conn.close()
             for r in rows:
                 d = dict(r)
@@ -737,15 +764,20 @@ class TenantStore:
 
     @staticmethod
     def save_otp(tenant_id, otp_code, expires_iso):
+        sb_expires = expires_iso if (expires_iso and str(expires_iso).strip()) else None
         sb = _get_supabase()
         if sb:
-            try:
-                sb.table('tenant_users').update({'mobile_otp': otp_code, 'otp_expires_at': expires_iso}).eq('id', int(tenant_id)).execute()
-            except Exception as _sbe:
-                _trip_sb_circuit_if_missing(_sbe)
+            for attempt in range(2):
+                try:
+                    sb.table('tenant_users').update({'mobile_otp': otp_code or '', 'otp_expires_at': sb_expires}).eq('id', int(tenant_id)).execute()
+                    break
+                except Exception as _sbe:
+                    _trip_sb_circuit_if_missing(_sbe)
+                    if attempt == 0:
+                        time.sleep(0.25)
         with _db_lock:
             conn = sqlite3.connect(SQLITE_PATH)
-            conn.execute("UPDATE tenant_users SET mobile_otp=?, otp_expires_at=? WHERE id=?", (otp_code, expires_iso, int(tenant_id)))
+            conn.execute("UPDATE tenant_users SET mobile_otp=?, otp_expires_at=? WHERE id=?", (otp_code or '', expires_iso or '', int(tenant_id)))
             conn.commit()
             conn.close()
 
@@ -804,7 +836,9 @@ class TenantStore:
     def create_share(data):
         now_iso = get_il_now().isoformat()
         spot_no = str(data.get('parking_spot_number') or '').strip()
-        end_date_val = str(data.get('end_date') or '').strip() or None
+        sched_t = str(data.get('schedule_type') or 'WEEKLY').strip().upper()
+        spec_date_val = (str(data.get('specific_date') or '').strip() or None) if sched_t == 'ONCE' else None
+        end_date_val = (str(data.get('end_date') or '').strip() or None) if sched_t == 'ONCE' else None
         pub_mode = str(data.get('publish_mode') or 'IMMEDIATE').strip().upper()
         if pub_mode not in ('IMMEDIATE', 'BEFORE_30'):
             pub_mode = 'IMMEDIATE'
@@ -817,9 +851,9 @@ class TenantStore:
             'parking_spot_number': spot_no,
             'share_target_type': data.get('share_target_type', 'POOL'),
             'target_apartment': str(data.get('target_apartment') or '').strip() or None,
-            'schedule_type': data.get('schedule_type', 'WEEKLY'),
+            'schedule_type': sched_t,
             'days_of_week': str(data.get('days_of_week') or ''),
-            'specific_date': str(data.get('specific_date') or '') or None,
+            'specific_date': spec_date_val,
             'end_date': end_date_val,
             'publish_mode': pub_mode,
             'start_time': data['start_time'],
@@ -834,6 +868,7 @@ class TenantStore:
                 if res.data:
                     payload['id'] = res.data[0].get('id')
             except Exception as _sbe:
+                print(f"[TenantStore.create_share] Full insert failed, trying fallback: {_sbe}")
                 try:
                     base_payload = {k: v for k, v in payload.items() if k not in ('parking_spot_number', 'end_date', 'publish_mode')}
                     res = sb.table('tenant_spot_shares').insert(base_payload).execute()
@@ -985,16 +1020,26 @@ class TenantStore:
         with _db_lock:
             conn = sqlite3.connect(SQLITE_PATH)
             cur = conn.cursor()
-            cur.execute("""
-                INSERT INTO tenant_quota_transfers
-                (share_id, slot_index, project_number, from_apartment, to_apartment, parking_spot_number, borrower_tenant_id, borrower_name, borrower_phone,
-                 booking_date, end_date, start_time, end_time, window_start, window_end, status, notified_start, notified_ending_soon, notified_waiting_exit, late_exit_flag, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, ?)
-            """, (payload['share_id'], payload['slot_index'], payload['project_number'], payload['from_apartment'],
-                  payload['to_apartment'], spot_no, payload['borrower_tenant_id'], payload['borrower_name'], payload['borrower_phone'],
-                  payload['booking_date'], end_date_val, payload['start_time'], payload['end_time'], payload['window_start'],
-                  payload['window_end'], payload['status'], now_iso))
-            if 'id' not in payload or not payload['id']:
+            if payload.get('id'):
+                cur.execute("""
+                    INSERT OR REPLACE INTO tenant_quota_transfers
+                    (id, share_id, slot_index, project_number, from_apartment, to_apartment, parking_spot_number, borrower_tenant_id, borrower_name, borrower_phone,
+                     booking_date, end_date, start_time, end_time, window_start, window_end, status, notified_start, notified_ending_soon, notified_waiting_exit, late_exit_flag, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, ?)
+                """, (int(payload['id']), payload['share_id'], payload['slot_index'], payload['project_number'], payload['from_apartment'],
+                      payload['to_apartment'], spot_no, payload['borrower_tenant_id'], payload['borrower_name'], payload['borrower_phone'],
+                      payload['booking_date'], end_date_val, payload['start_time'], payload['end_time'], payload['window_start'],
+                      payload['window_end'], payload['status'], now_iso))
+            else:
+                cur.execute("""
+                    INSERT INTO tenant_quota_transfers
+                    (share_id, slot_index, project_number, from_apartment, to_apartment, parking_spot_number, borrower_tenant_id, borrower_name, borrower_phone,
+                     booking_date, end_date, start_time, end_time, window_start, window_end, status, notified_start, notified_ending_soon, notified_waiting_exit, late_exit_flag, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, ?)
+                """, (payload['share_id'], payload['slot_index'], payload['project_number'], payload['from_apartment'],
+                      payload['to_apartment'], spot_no, payload['borrower_tenant_id'], payload['borrower_name'], payload['borrower_phone'],
+                      payload['booking_date'], end_date_val, payload['start_time'], payload['end_time'], payload['window_start'],
+                      payload['window_end'], payload['status'], now_iso))
                 payload['id'] = cur.lastrowid
             conn.commit()
             conn.close()
@@ -1754,14 +1799,14 @@ def update_apartment_subscriber_plates(project_number, apartment_number, subscri
             tx_xml = (
                 f'<?xml version="1.0" encoding="UTF-8"?>'
                 f'<bookParkTransaction xmlns="{ns_uri}">'
-                f'<enterParkTransaction>'
+                f'<entryParkTransaction>'
                 f'<transactionTime>{tx_time}</transactionTime>'
-                f'<transactionType>10</transactionType>'
+                f'<transactionType>2</transactionType>'
                 f'<facilityin>{fac_id}</facilityin><facilityout>0</facilityout>'
                 f'<computer>{comp_id}</computer><device>{dev_id}</device><amount>0</amount>'
                 f'<contractid>{apt_str}</contractid><consumerid>{sid_str}</consumerid>'
                 f'{lpn_tag}'
-                f'</enterParkTransaction>'
+                f'</entryParkTransaction>'
                 f'</bookParkTransaction>'
             ).encode('utf-8')
             pt_url = f"https://{ip}:{port}/CustomerMediaWebService/consumers/{apt_str},{sid_str}/parktrans"
@@ -1960,6 +2005,16 @@ def try_activate_transfer(transfer):
 
     max_c = status_res.get('maxCounter', 0)
     pres_c = status_res.get('presentCounter', 0)
+
+    # סנכרון מול מנויים נוכחים בפועל אם מונה הנוכחות בבקר תקוע על >= maxCounter (תואם לדשבורד הדייר)
+    if pres_c >= max_c and max_c > 0:
+        try:
+            subs_chk = get_apartment_subscribers(p_num, from_apt)
+            if subs_chk.get('success'):
+                actual_pres = sum(1 for s in subs_chk.get('subscribers', []) if s.get('present'))
+                pres_c = min(pres_c, actual_pres)
+        except Exception:
+            pass
 
     # בדיקה האם החניה פנויה בחניון (המנוי של הדירה המשחררת לא תופס את כל המכסה)
     if pres_c < max_c and max_c > 0:
@@ -2250,11 +2305,21 @@ def run_scheduler_cycle(min_interval_sec=0):
                                 _notify_owner_spot_freed(p_num, from_apt, to_apt, (tr.get('parking_spot_number') or '').strip())
         # שלב ב': כיבוי אוטומטי ב-DB של שחרורי חניות (tenant_spot_shares) שפג תוקפם (גם אם לא נוצלו ע"י אף דייר)
         try:
-            with _db_lock:
-                conn = sqlite3.connect(SQLITE_PATH)
-                conn.row_factory = sqlite3.Row
-                active_sh_rows = [dict(r) for r in conn.execute("SELECT * FROM tenant_spot_shares WHERE is_active = 1").fetchall()]
-                conn.close()
+            active_sh_rows = []
+            sb_sh = _get_supabase()
+            if sb_sh:
+                try:
+                    res_sh = sb_sh.table('tenant_spot_shares').select('*').eq('is_active', True).execute()
+                    if res_sh.data is not None:
+                        active_sh_rows = [dict(r) for r in res_sh.data]
+                except Exception as _sbe:
+                    _trip_sb_circuit_if_missing(_sbe)
+            if not active_sh_rows:
+                with _db_lock:
+                    conn = sqlite3.connect(SQLITE_PATH)
+                    conn.row_factory = sqlite3.Row
+                    active_sh_rows = [dict(r) for r in conn.execute("SELECT * FROM tenant_spot_shares WHERE is_active = 1").fetchall()]
+                    conn.close()
             for sh in active_sh_rows:
                 if _is_share_expired(sh, now):
                     TenantStore.deactivate_share(sh['id'], sh['project_number'])
@@ -2380,7 +2445,8 @@ def _is_share_expired(sh, now=None):
             return False
     else:
         exp_end_d = str(sh.get('end_date') or '').strip()
-        if exp_end_d:
+        created_d = str(sh.get('created_at') or '')[:10]
+        if exp_end_d and exp_end_d != created_d:
             try:
                 end_time_s = str(sh.get('end_time') or '23:59').strip()
                 end_dt = datetime.datetime.strptime(f"{exp_end_d} {end_time_s}", "%Y-%m-%d %H:%M")
@@ -3815,7 +3881,7 @@ def api_tenant_send_otp():
     clean_p = clean_il_phone(tenant.get('phone_number') or phone)
     _otp_fail_tracker.pop(clean_p, None)
     otp_code = str(random.randint(100000, 999999))
-    expires_iso = (get_il_now() + timedelta(minutes=10)).isoformat()
+    expires_iso = (get_il_now() + timedelta(minutes=15)).isoformat()
     for m in matches:
         TenantStore.save_otp(m['id'], otp_code, expires_iso)
 
@@ -3896,7 +3962,7 @@ def api_tenant_verify_otp():
         locked_until = (now_ts + 120) if cnt >= 5 else 0
         _otp_fail_tracker[clean_p] = {'count': cnt, 'locked_until': locked_until}
         if cnt >= 5:
-            TenantStore.save_otp(tenant['id'], '', '')
+            TenantStore.save_otp(tenant['id'], '', None)
             return jsonify({'success': False, 'message': 'קוד האימות בוטל עקב 5 ניסיונות שגויים. נא לבקש קוד חדש.'}), 429
         return jsonify({'success': False, 'message': 'קוד האימות שגוי'})
 
@@ -3911,7 +3977,7 @@ def api_tenant_verify_otp():
             pass
 
     # Clear OTP and store tenant session
-    TenantStore.save_otp(tenant['id'], '', '')
+    TenantStore.save_otp(tenant['id'], '', None)
     t_proj = str(tenant['project_number'])
     b_set = TenantStore.get_building_settings(t_proj, tenant.get('parking_name') or '')
     resolved_p_name = b_set.get('parking_name') or tenant.get('parking_name') or ''
@@ -4498,10 +4564,10 @@ def api_tenant_share_spot():
     parking_spot_number = str(data.get('parking_spot_number') or '').strip()
     share_target_type = data.get('share_target_type', 'POOL')
     target_apartment = str(data.get('target_apartment') or '').strip()
-    schedule_type = data.get('schedule_type', 'ONCE')
+    schedule_type = str(data.get('schedule_type') or 'ONCE').strip().upper()
     days_of_week = data.get('days_of_week', '')
-    specific_date = str(data.get('specific_date') or '').strip()
-    end_date = str(data.get('end_date') or '').strip()
+    specific_date = str(data.get('specific_date') or '').strip() if schedule_type == 'ONCE' else ''
+    end_date = str(data.get('end_date') or '').strip() if schedule_type == 'ONCE' else ''
     publish_mode = str(data.get('publish_mode') or 'IMMEDIATE').strip().upper()
     if publish_mode not in ('IMMEDIATE', 'BEFORE_30'):
         publish_mode = 'IMMEDIATE'
