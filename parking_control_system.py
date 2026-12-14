@@ -4427,7 +4427,7 @@ def api_control_update_subscriber():
 
         new_lpn1 = re.sub(r'[^0-9A-Za-zמ]', '', str(data.get('lpn1') or '')).upper()
         new_lpn2 = re.sub(r'[^0-9A-Za-zמ]', '', str(data.get('lpn2') or '')).upper()
-        new_lpn3 = re.sub(r'[^0-9A-Za-zמ]', '', str(data.get('lpn3') or '')).upper()
+        new_lpn3 = re.sub(r'[^0-9A-Za-zמ\-]', '', str(data.get('lpn3') or '')).upper()[:12]
         cur_lpn1 = _clean_sb_val(root.findtext('ns:lpn1', default='', namespaces=ns))
 
         # In S&B CustomerMediaWebService, ANY PUT to /consumers/{id}/detail is rejected with 10020 while present=true!
@@ -4655,7 +4655,7 @@ def api_control_create_subscriber():
     full_name = f"{last_name} {first_name}".strip()
     new_lpn1 = re.sub(r'[^0-9A-Za-zמ]', '', str(data.get('lpn1') or '')).upper()
     new_lpn2 = re.sub(r'[^0-9A-Za-zמ]', '', str(data.get('lpn2') or '')).upper()
-    new_lpn3 = re.sub(r'[^0-9A-Za-zמ]', '', str(data.get('lpn3') or '')).upper()
+    new_lpn3 = re.sub(r'[^0-9A-Za-zמ\-]', '', str(data.get('lpn3') or '')).upper()[:12]
 
     today_str = get_il_now().strftime('%Y-%m-%d')
     v_from_raw = str(data.get('valid_from') or today_str).strip()[:10]
