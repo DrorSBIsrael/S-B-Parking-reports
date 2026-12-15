@@ -3047,17 +3047,24 @@ def master_get_all_users():
             return jsonify({'success': False, 'message': 'לא מחובר'}), 401
         
         # בדיקת הרשאות מאסטר
-        user_result = supabase.table('user_parkings').select('code_type').eq('email', session['user_email']).execute()
+        user_result = supabase.table('user_parkings').select('user_id, code_type').eq('email', session['user_email']).execute()
         if not user_result.data or user_result.data[0].get('code_type') != 'master':
             return jsonify({'success': False, 'message': 'אין הרשאה'}), 403
+        current_master_id = user_result.data[0].get('user_id')
         
-        # קבלת כל המשתמשים
-        users_result = supabase.table('user_parkings').select(
-            'user_id, username, email, role, project_number, parking_name, company_type, access_level, code_type, created_at, password_changed_at, is_temp_password'
-        ).order('created_at', desc=True).execute()
+        # קבלת כל המשתמשים (עם fallback אם group_list טרם נוספה)
+        try:
+            users_result = supabase.table('user_parkings').select(
+                'user_id, username, email, phone_number, role, project_number, parking_name, company_type, company_list, group_list, permissions, counting, access_level, code_type, created_at, password_changed_at, is_temp_password'
+            ).order('created_at', desc=True).execute()
+        except Exception:
+            users_result = supabase.table('user_parkings').select(
+                'user_id, username, email, phone_number, role, project_number, parking_name, company_type, company_list, permissions, counting, access_level, code_type, created_at, password_changed_at, is_temp_password'
+            ).order('created_at', desc=True).execute()
         
         return jsonify({
             'success': True,
+            'current_user_id': current_master_id,
             'users': users_result.data
         })
         
@@ -3088,10 +3095,12 @@ def master_create_user():
         company_type = data.get('company_type', '').strip()
         parking_name = data.get('parking_name', '').strip()
         company_list = data.get('company_list', '').strip()
+        raw_group_list = data.get('group_list')
+        group_list = str(raw_group_list).strip() if raw_group_list is not None and str(raw_group_list).strip() != '' else '-1'
         
         if company_list:
-            if not re.match(r'^[0-9\-]+$', company_list):
-                return jsonify({'success': False, 'message': 'רשימת מספרי חברות יכולה לכלול רק מספרים ומקפים'})
+            if not re.match(r'^[0-9,\-\s]+$', company_list):
+                return jsonify({'success': False, 'message': 'רשימת מספרי חברות יכולה לכלול רק מספרים, פסיקים ומקפים'})
     
         if '--' in company_list or company_list.startswith('-') or company_list.endswith('-'):
                 return jsonify({'success': False, 'message': 'פורמט רשימת מספרי חברות לא תקין'})
@@ -3106,6 +3115,11 @@ def master_create_user():
         is_valid_username, username_or_error = validate_username(username)
         if not is_valid_username:
             return jsonify({'success': False, 'message': username_or_error})
+
+        # אימות אימייל
+        is_valid_email, validated_email = validate_input(email, "email")
+        if not is_valid_email:
+            return jsonify({'success': False, 'message': 'כתובת אימייל לא תקינה'})
         
         # בדיקה אם המשתמש כבר קיים
         existing_username = supabase.table('user_parkings').select('username').eq('username', username).execute()
@@ -3159,13 +3173,21 @@ def master_create_user():
             'code_expires_at': None,
             'password_expires_at': None,
             'company_list': company_list if company_list else None,
+            'group_list': group_list,
             'phone_number': clean_phone_number(phone_number) if phone_number else None
         }
         
         print(f"💾 Inserting user data with user_id {next_user_id}")
         
-        # הוספת המשתמש למסד הנתונים
-        result = supabase.table('user_parkings').insert(new_user_data).execute()
+        # הוספת המשתמש למסד הנתונים (עם fallback אם group_list טרם נוספה)
+        try:
+            result = supabase.table('user_parkings').insert(new_user_data).execute()
+        except Exception as ins_err:
+            if 'group_list' in str(ins_err):
+                new_user_data.pop('group_list', None)
+                result = supabase.table('user_parkings').insert(new_user_data).execute()
+            else:
+                raise
         
         if result.data:
             print(f" User created successfully: {username} (ID: {next_user_id})")
@@ -3638,6 +3660,227 @@ def parking_manager_update_user():
     except Exception as e:
         print(f" Parking manager update user error: {str(e)}")
         return jsonify({'success': False, 'message': f'שגיאה במערכת: {str(e)}'})
+
+
+@app.route('/api/parking-manager/delete-user', methods=['POST'])
+def parking_manager_delete_user():
+    """מחיקת משתמש - למנהל חניון בלבד - רק מהחניון שלו"""
+    try:
+        if 'user_email' not in session:
+            return jsonify({'success': False, 'message': 'לא מחובר'}), 401
+
+        manager_result = supabase.table('user_parkings').select(
+            'user_id, email, code_type, project_number, parking_name, company_list'
+        ).eq('email', session['user_email']).execute()
+
+        if not manager_result.data:
+            return jsonify({'success': False, 'message': 'אין הרשאה - נדרש קוד מנהל חניון'}), 403
+
+        manager_data = manager_result.data[0]
+        code_type = str(manager_data.get('code_type', '')).strip().lower()
+
+        if code_type not in ['parking_manager', 'parking_manager_part', 'parking_manager_partial', 'master']:
+            return jsonify({'success': False, 'message': 'אין הרשאה - נדרש קוד מנהל חניון'}), 403
+
+        data = request.get_json() or {}
+        user_id = data.get('user_id')
+        if not user_id:
+            return jsonify({'success': False, 'message': 'חסר מזהה משתמש'}), 400
+
+        # וידוא שהמשתמש שייך לחניון של המנהל
+        user_check = supabase.table('user_parkings').select(
+            'user_id, username, email, project_number, code_type, company_list'
+        ).eq('user_id', user_id).eq('project_number', manager_data['project_number']).execute()
+
+        if not user_check.data:
+            return jsonify({'success': False, 'message': 'משתמש לא נמצא או אין הרשאה למחוק אותו'}), 404
+
+        target_user = user_check.data[0]
+
+        # מניעת מחיקה עצמית
+        if str(target_user.get('user_id')) == str(manager_data.get('user_id')) or (
+            target_user.get('email') and target_user.get('email') == manager_data.get('email')
+        ):
+            return jsonify({'success': False, 'message': 'לא ניתן למחוק את המשתמש המחובר'}), 400
+
+        # מניעת מחיקת מנהל חניון או מאסטר
+        target_code_type = str(target_user.get('code_type') or '').strip().lower()
+        if target_code_type in ['parking_manager', 'master']:
+            return jsonify({'success': False, 'message': 'לא ניתן למחוק מנהל חניון או מאסטר'}), 403
+
+        # אם זה מנהל חלקי - וידוא חפיפת חברות
+        if code_type in ['parking_manager_part', 'parking_manager_partial']:
+            def _parse_ranges(range_str):
+                allowed = set()
+                if not range_str:
+                    return allowed
+                for p in str(range_str).split(','):
+                    p = p.strip()
+                    if '-' in p:
+                        try:
+                            s, e_val = map(int, p.split('-'))
+                            allowed.update(range(s, e_val + 1))
+                        except Exception:
+                            pass
+                    else:
+                        try:
+                            allowed.add(int(p))
+                        except Exception:
+                            pass
+                return allowed
+
+            mgr_set = _parse_ranges(manager_data.get('company_list', ''))
+            usr_set = _parse_ranges(target_user.get('company_list', ''))
+            if not mgr_set or not usr_set or usr_set.isdisjoint(mgr_set):
+                return jsonify({'success': False, 'message': 'אין הרשאה למחוק משתמש זה'}), 403
+
+        supabase.table('user_parkings').delete().eq('user_id', user_id).eq('project_number', manager_data['project_number']).execute()
+        print(f"🗑️ Parking manager deleted user {target_user.get('username')} (ID: {user_id}) from parking {manager_data['project_number']}")
+
+        return jsonify({
+            'success': True,
+            'message': f'המשתמש {target_user.get("username")} נמחק בהצלחה'
+        })
+
+    except Exception as e:
+        print(f" Parking manager delete user error: {str(e)}")
+        return jsonify({'success': False, 'message': f'שגיאה במחיקת משתמש: {str(e)}'}), 500
+
+
+@app.route('/api/master/update-user', methods=['POST'])
+def master_update_user():
+    """עדכון משתמש - למאסטר בלבד"""
+    try:
+        if 'user_email' not in session:
+            return jsonify({'success': False, 'message': 'לא מחובר'}), 401
+
+        user_result = supabase.table('user_parkings').select('code_type').eq('email', session['user_email']).execute()
+        if not user_result.data or user_result.data[0].get('code_type') != 'master':
+            return jsonify({'success': False, 'message': 'אין הרשאה'}), 403
+
+        data = request.get_json() or {}
+        user_id = data.get('user_id')
+        username = (data.get('username') or '').strip()
+        email = (data.get('email') or '').strip()
+        phone_number = (data.get('phone_number') or '').strip()
+        project_number = data.get('project_number')
+        code_type = (data.get('code_type') or 'dashboard').strip()
+        role = (data.get('role') or 'user').strip()
+        access_level = (data.get('access_level') or 'single_parking').strip()
+        company_type = (data.get('company_type') or '').strip()
+        parking_name = (data.get('parking_name') or '').strip()
+        company_list = (data.get('company_list') or '').strip()
+        raw_group_list = data.get('group_list')
+        group_list = str(raw_group_list).strip() if raw_group_list is not None and str(raw_group_list).strip() != '' else '-1'
+
+        if not user_id:
+            return jsonify({'success': False, 'message': 'חסר מזהה משתמש'}), 400
+        if not username or not email:
+            return jsonify({'success': False, 'message': 'יש למלא שם משתמש ואימייל'}), 400
+
+        existing_user_res = supabase.table('user_parkings').select('user_id, username, email').eq('user_id', user_id).execute()
+        if not existing_user_res.data:
+            return jsonify({'success': False, 'message': 'משתמש לא נמצא'}), 404
+        current_user = existing_user_res.data[0]
+
+        if username != current_user['username']:
+            is_valid_username, username_or_error = validate_username(username)
+            if not is_valid_username:
+                return jsonify({'success': False, 'message': username_or_error})
+            dup_u = supabase.table('user_parkings').select('username').eq('username', username).neq('user_id', user_id).execute()
+            if dup_u.data:
+                return jsonify({'success': False, 'message': f'שם משתמש "{username}" כבר קיים במערכת'})
+
+        if email != current_user['email']:
+            is_valid_email, validated_email = validate_input(email, "email")
+            if not is_valid_email:
+                return jsonify({'success': False, 'message': 'כתובת אימייל לא תקינה'})
+            dup_e = supabase.table('user_parkings').select('email').eq('email', validated_email).neq('user_id', user_id).execute()
+            if dup_e.data:
+                return jsonify({'success': False, 'message': f'כתובת אימייל "{validated_email}" כבר קיימת במערכת'})
+        else:
+            validated_email = email
+
+        if company_list:
+            if not re.match(r'^[0-9,\-\s]+$', company_list):
+                return jsonify({'success': False, 'message': 'רשימת מספרי חברות יכולה לכלול רק מספרים, פסיקים ומקפים'})
+            if '--' in company_list or company_list.startswith('-') or company_list.endswith('-'):
+                return jsonify({'success': False, 'message': 'פורמט רשימת מספרי חברות לא תקין'})
+
+        update_data = {
+            'username': username,
+            'email': validated_email,
+            'phone_number': clean_phone_number(phone_number) if phone_number else None,
+            'project_number': int(project_number) if str(project_number or '').strip().isdigit() else 0,
+            'code_type': code_type,
+            'role': role,
+            'access_level': access_level,
+            'company_type': company_type if company_type else 'לא צוין',
+            'parking_name': parking_name if parking_name else 'לא צוין',
+            'company_list': company_list if company_list else None,
+            'group_list': group_list,
+            'updated_at': datetime.now(timezone.utc).isoformat()
+        }
+
+        try:
+            result = supabase.table('user_parkings').update(update_data).eq('user_id', user_id).execute()
+        except Exception as upd_err:
+            if 'group_list' in str(upd_err):
+                update_data.pop('group_list', None)
+                result = supabase.table('user_parkings').update(update_data).eq('user_id', user_id).execute()
+            else:
+                raise
+
+        if result.data:
+            return jsonify({
+                'success': True,
+                'message': f'המשתמש {username} עודכן בהצלחה'
+            })
+        return jsonify({'success': False, 'message': 'שגיאה בעדכון המשתמש'})
+
+    except Exception as e:
+        print(f" Master update user error: {str(e)}")
+        return jsonify({'success': False, 'message': f'שגיאה בעדכון משתמש: {str(e)}'}), 500
+
+
+@app.route('/api/master/delete-user', methods=['POST'])
+def master_delete_user():
+    """מחיקת משתמש - למאסטר בלבד"""
+    try:
+        if 'user_email' not in session:
+            return jsonify({'success': False, 'message': 'לא מחובר'}), 401
+
+        master_res = supabase.table('user_parkings').select('user_id, email, code_type').eq('email', session['user_email']).execute()
+        if not master_res.data or master_res.data[0].get('code_type') != 'master':
+            return jsonify({'success': False, 'message': 'אין הרשאה'}), 403
+        master_data = master_res.data[0]
+
+        data = request.get_json() or {}
+        user_id = data.get('user_id')
+        if not user_id:
+            return jsonify({'success': False, 'message': 'חסר מזהה משתמש'}), 400
+
+        target_res = supabase.table('user_parkings').select('user_id, username, email').eq('user_id', user_id).execute()
+        if not target_res.data:
+            return jsonify({'success': False, 'message': 'משתמש לא נמצא'}), 404
+        target_user = target_res.data[0]
+
+        if str(target_user.get('user_id')) == str(master_data.get('user_id')) or (
+            target_user.get('email') and target_user.get('email') == master_data.get('email')
+        ):
+            return jsonify({'success': False, 'message': 'לא ניתן למחוק את המשתמש המחובר'}), 400
+
+        supabase.table('user_parkings').delete().eq('user_id', user_id).execute()
+        print(f"🗑️ Master deleted user {target_user.get('username')} (ID: {user_id})")
+
+        return jsonify({
+            'success': True,
+            'message': f'המשתמש {target_user.get("username")} נמחק בהצלחה'
+        })
+
+    except Exception as e:
+        print(f" Master delete user error: {str(e)}")
+        return jsonify({'success': False, 'message': f'שגיאה במחיקת משתמש: {str(e)}'}), 500
 
 @app.route('/api/master/reset-password', methods=['POST'])
 def master_reset_password():
@@ -5941,11 +6184,11 @@ def parking_manager_get_info():
         # קבלת משתמשי החניון (עם fallback אם העמודה group_list טרם נוספה)
         try:
             parking_users = supabase.table('user_parkings').select(
-                 'user_id, username, email, company_list, group_list, permissions, role, access_level, created_at, is_temp_password, counting, phone_number'
+                 'user_id, username, email, company_list, group_list, permissions, role, access_level, code_type, created_at, is_temp_password, counting, phone_number'
             ).eq('project_number', user_data['project_number']).order('created_at', desc=True).execute()
         except Exception:
             parking_users = supabase.table('user_parkings').select(
-                 'user_id, username, email, company_list, permissions, role, access_level, created_at, is_temp_password, counting, phone_number'
+                 'user_id, username, email, company_list, permissions, role, access_level, code_type, created_at, is_temp_password, counting, phone_number'
             ).eq('project_number', user_data['project_number']).order('created_at', desc=True).execute()
         
         users_list = parking_users.data
