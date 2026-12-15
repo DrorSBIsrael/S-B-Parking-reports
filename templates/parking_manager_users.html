@@ -430,6 +430,14 @@
                     </div>
 
                     <div class="form-group">
+                        <label for="groupList">מספרי קבוצות מורשות (לאתר)</label>
+                        <input type="text" id="groupList" name="groupList" value="-1" placeholder="-1 (כללי) או לדוגמא: 2 או 2,4">
+                        <small style="color: #6c757d; font-size: 12px;">
+                            ברירת מחדל: -1 (כללי - גישה לכל הקבוצות). להגבלה לקבוצות מסוימות הזינו מספרים מופרדים בפסיק, לדוגמא: 2 או 2,4.
+                        </small>
+                    </div>
+
+                    <div class="form-group">
                         <label for="counting">הגבלת כמות רכבים (אופציונלי)</label>
                         <input type="number" id="counting" name="counting" placeholder="לדוגמא: 5 (השאר 0 ללא הגבלה)"
                             min="0">
@@ -511,6 +519,7 @@
                                 <th>אימייל</th>
                                 <th>נייד</th>
                                 <th>חברה</th>
+                                <th>קבוצות</th>
                                 <th>תפקיד</th>
                                 <th>רמת גישה</th>
                                 <th>הרשאות</th>
@@ -557,6 +566,14 @@
                     <div class="form-group">
                         <label for="editCompanyList">רשימת מספרי חברות</label>
                         <input type="text" id="editCompanyList" name="companyList" placeholder="לדוגמא: 100,2-55">
+                    </div>
+
+                    <div class="form-group">
+                        <label for="editGroupList">מספרי קבוצות מורשות (לאתר)</label>
+                        <input type="text" id="editGroupList" name="groupList" value="-1" placeholder="-1 (כללי) או לדוגמא: 2 או 2,4">
+                        <small style="color: #6c757d; font-size: 12px;">
+                            -1 = כללי (הכל), או מספרי קבוצות מופרדים בפסיק (לדוגמא: 2 או 2,4).
+                        </small>
                     </div>
 
                     <div class="form-group">
@@ -700,7 +717,7 @@
             tbody.innerHTML = '';
 
             if (users.length === 0) {
-                tbody.innerHTML = '<tr><td colspan="8" style="text-align: center; color: #6c757d;">אין משתמשים עדיין בחניון זה</td></tr>';
+                tbody.innerHTML = '<tr><td colspan="11" style="text-align: center; color: #6c757d;">אין משתמשים עדיין בחניון זה</td></tr>';
                 return;
             }
 
@@ -718,12 +735,15 @@
 
                 // הצגת מספרי חברות
                 const companyList = user.company_list || '-';
+                const rawGroupList = (user.group_list !== undefined && user.group_list !== null && String(user.group_list).trim() !== '') ? String(user.group_list).trim() : '-1';
+                const groupDisplay = rawGroupList === '-1' ? 'כללי (-1)' : rawGroupList;
 
                 row.innerHTML = `
                     <td><strong>${user.username}</strong></td>
                     <td>${user.email}</td>
                     <td>${user.phone_number || '-'}</td>
                     <td>${companyList}</td>
+                    <td>${groupDisplay}</td>
                     <td>${user.role || 'משתמש'}</td>
                     <td>${user.access_level || 'גישה בסיסית'}</td>
                     <td>${permissionDisplay}</td>
@@ -781,7 +801,9 @@
             document.getElementById('editUserId').value = userId;
             document.getElementById('editUsername').value = user.username || '';
             document.getElementById('editEmail').value = user.email || '';
+            document.getElementById('editPhoneNumber').value = user.phone_number || '';
             document.getElementById('editCompanyList').value = user.company_list || '';
+            document.getElementById('editGroupList').value = (user.group_list !== undefined && user.group_list !== null && String(user.group_list).trim() !== '') ? String(user.group_list).trim() : '-1';
             document.getElementById('editCounting').value = user.counting || 0;
             document.getElementById('editAccessLevel').value = 'single_parking'; // תמיד גישה לחניון בלבד
 
@@ -834,6 +856,7 @@
                 phone_number: formData.get('phoneNumber'),
                 access_level: formData.get('accessLevel'),
                 company_list: formData.get('companyList'), // ✅ תיקון שליחת company_list
+                group_list: (formData.get('groupList') || '-1').trim() || '-1',
                 counting: formData.get('counting'),
                 permissions: permissionsString
             };
@@ -852,6 +875,7 @@
                 if (data.success) {
                     showAlert('createAlert', 'success', data.message);
                     e.target.reset();
+                    document.getElementById('groupList').value = '-1';
                     // החזר B ו-2 להיות מסומנים
                     document.querySelector('input[value="B"]').checked = true;
                     document.querySelector('input[value="2"]').checked = true;
@@ -899,6 +923,7 @@
                 phone_number: formData.get('phoneNumber') || '',
                 access_level: formData.get('accessLevel') || 'single_parking',
                 company_list: formData.get('companyList') || '',
+                group_list: (formData.get('groupList') || '-1').trim() || '-1',
                 counting: formData.get('counting'),
                 permissions: permissions.join('') || 'B2'
             };

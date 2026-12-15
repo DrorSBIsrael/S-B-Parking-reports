@@ -1479,6 +1479,9 @@
                             <th data-col="profile" data-translate="profile" style="width: 95px;">
                                 <div style="display: flex; align-items: center; justify-content: flex-start; gap: 4px;">פרופיל</div>
                             </th>
+                            <th data-col="group" data-translate="group" data-sort="groupName" class="sortable" style="width: 95px;">
+                                <div style="display: flex; align-items: center; justify-content: flex-start; gap: 4px;">קבוצה <span class="sort-icon">⇅</span></div>
+                            </th>
                             <th data-col="presence" data-translate="presence" data-sort="presence" class="sortable" style="width: 65px;">
                                 <div style="display: flex; align-items: center; justify-content: flex-start; gap: 4px;">נוכחות <span class="sort-icon">⇅</span></div>
                             </th>
@@ -1564,6 +1567,12 @@
                             <!-- Options will be loaded dynamically -->
                         </select>
                         <small style="color: #888;" id="profileHelpText">* עדכון פרופיל דורש הרשאת P</small>
+                    </div>
+                    <div class="form-group">
+                        <label for="editGroup" data-translate="group">קבוצה</label>
+                        <select id="editGroup">
+                            <option value="-1">כללי</option>
+                        </select>
                     </div>
 
                     <div class="form-group" id="emailGroup">
@@ -1727,6 +1736,7 @@
                 vehicle3: 'רכב 3',
                 validUntil: 'בתוקף עד',
                 profile: 'פרופיל',
+                group: 'קבוצה',
                 validFrom: 'תחילת תוקף',
                 notes: 'הערות',
                 email: 'אימייל',
@@ -1778,6 +1788,7 @@
                 vehicle3: 'Vehicle 3',
                 validUntil: 'Valid Until',
                 profile: 'Profile',
+                group: 'Group',
                 validFrom: 'Valid From',
                 notes: 'Notes',
                 email: 'Email',
@@ -1830,6 +1841,7 @@
                 vehicle3: 'مركبة 3',
                 validUntil: 'صالح حتى',
                 profile: 'الملف الشخصي',
+                group: 'المجموعة',
                 validFrom: 'صالح من',
                 notes: 'ملاحظات',
                 email: 'البريد الإلكتروني',
@@ -1882,6 +1894,7 @@
                 vehicle3: 'Автомобиль 3',
                 validUntil: 'Действителен до',
                 profile: 'Профиль',
+                group: 'Группа',
                 validFrom: 'Действителен с',
                 notes: 'Примечания',
                 email: 'Email',
@@ -2294,6 +2307,7 @@
                     <td>${subscriber.vehicle3 || ''}</td>
                     <td class="${isExpired ? 'status-inactive' : 'status-active'}">${formatDate(subscriber.validUntil) || ''}</td>
                     <td>${subscriber.profile || ''}</td>
+                    <td>${window.parkingUIXML && window.parkingUIXML.getGroupDisplayName ? window.parkingUIXML.getGroupDisplayName(subscriber.ptcptGrpNo) : 'כללי'}</td>
                     <td style="text-align: center;">${subscriber.presence ? '<span class="status-active" style="padding: 4px 10px; border-radius: 6px; font-size: 0.85em; font-weight: bold;">' + (translations[currentLang].present || 'Present') + '</span>' : '<span class="status-inactive" style="padding: 4px 10px; border-radius: 6px; font-size: 0.85em; font-weight: bold;">' + (translations[currentLang].absent || 'Absent') + '</span>'}</td>
                 `;
                 tbody.appendChild(row);
@@ -2412,6 +2426,14 @@
             if (profileHelpText) {
                 profileHelpText.textContent = canUpdateProfile ? '* ניתן לעדכון פרופיל' : '* עדכון פרופיל דורש הרשאת P';
                 profileHelpText.style.color = canUpdateProfile ? '#666' : '#888';
+            }
+
+            // Populate group select for existing subscriber
+            if (window.parkingUIXML && typeof window.parkingUIXML.populateGroupSelect === 'function') {
+                const currentGrp = (subscriber.ptcptGrpNo !== undefined && subscriber.ptcptGrpNo !== null && String(subscriber.ptcptGrpNo).trim() !== '')
+                    ? String(subscriber.ptcptGrpNo).trim()
+                    : (subscriber.identification?.ptcptGrpNo ?? '-1');
+                window.parkingUIXML.populateGroupSelect(currentGrp, false);
             }
 
             document.getElementById('editEmail').value = subscriber.email || '';
@@ -3097,6 +3119,10 @@
             document.getElementById('editValidUntil').value = defaultEndDateStr;
             // Profile will be set by loadUsageProfiles based on company profiles
             // document.getElementById('editProfile').value = '1'; // Will be set automatically
+            // Populate group select for new subscriber
+            if (window.parkingUIXML && typeof window.parkingUIXML.populateGroupSelect === 'function') {
+                window.parkingUIXML.populateGroupSelect('-1', true);
+            }
             document.getElementById('editEmail').value = '';
 
             // If guest, disable vehicle 2 and 3
@@ -3573,6 +3599,7 @@
                     validUntil: convertDateToServer(document.getElementById('editValidUntil').value.trim()),
                     profile: document.getElementById('editProfile').selectedOptions[0]?.getAttribute('data-profile-name') || 'regular',
                     profileId: document.getElementById('editProfile').value || '1',
+                    ptcptGrpNo: document.getElementById('editGroup')?.value ?? '-1',
                     email: document.getElementById('editEmail').value || '',
                     isNew: isNew,  // Use the calculated value that considers both editing state and form data
                     isGuest: isGuest  // Use the calculated value from above
@@ -3941,6 +3968,7 @@
                 'תחילת תוקף',
                 'בתוקף עד',
                 'פרופיל',
+                'קבוצה',
                 'נוכחות'
             ];
 
@@ -3958,6 +3986,7 @@
                 formatDate(subscriber.validFrom) || '',
                 formatDate(subscriber.validUntil) || '' || '',
                 translations[currentLang][subscriber.profile] || subscriber.profile || '',
+                window.parkingUIXML && window.parkingUIXML.getGroupDisplayName ? window.parkingUIXML.getGroupDisplayName(subscriber.ptcptGrpNo) : 'כללי',
                 subscriber.presence ? 'נוכח' : 'לא נוכח'
             ]);
 
@@ -4241,6 +4270,7 @@
         // Pass company_list from Flask to JavaScript
         window.userCompanyList = "{{ company_list }}";
         window.userPermissions = "{{ permissions }}";
+        window.userGroupList = "{{ group_list|default('-1') }}";
         // Init logs removed
 
         // Auto-logout after 30 minutes of inactivity
@@ -4266,9 +4296,9 @@
         resetInactivityTimer();
     </script>
 
-    <script src="/static/js/config.js?v=20261122_fast_v2"></script>
-    <script src="/static/js/parking-api-live.js?v=20261122_fast_v2"></script>
-    <script src="/static/js/parking-ui-live.js?v=20261122_fast_v2"></script>
+    <script src="/static/js/config.js?v=20261215_groups_v1"></script>
+    <script src="/static/js/parking-api-live.js?v=20261215_groups_v1"></script>
+    <script src="/static/js/parking-ui-live.js?v=20261215_groups_v1"></script>
 
     <script>
         // Override init function to use XML API
