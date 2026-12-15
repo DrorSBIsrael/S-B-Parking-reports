@@ -342,6 +342,13 @@ class ParkingAPIXML {
         const l2 = cleanLpn(detail.lpn2) || cleanLpn(detail.vehicle2) || base.vehicle2 || '';
         const l3 = cleanLpn(detail.lpn3) || cleanLpn(detail.vehicle3) || base.vehicle3 || '';
         const filialId = consumerNode.filialId || detail.filialId || base.filialId || '2240';
+        const rawGrpVal = (ident.ptcptGrpNo !== undefined && ident.ptcptGrpNo !== null && String(ident.ptcptGrpNo).trim() !== '')
+            ? String(ident.ptcptGrpNo).trim()
+            : ((detail.ptcptGrpNo !== undefined && detail.ptcptGrpNo !== null && String(detail.ptcptGrpNo).trim() !== '')
+                ? String(detail.ptcptGrpNo).trim()
+                : ((base.ptcptGrpNo !== undefined && base.ptcptGrpNo !== null && String(base.ptcptGrpNo).trim() !== '')
+                    ? String(base.ptcptGrpNo).trim()
+                    : '-1'));
         const ignorePres = ident.ignorePresence === '1' ||
                            ident.ignorePresence === 'true' ||
                            ident.ignorePresence === true ||
@@ -377,6 +384,7 @@ class ParkingAPIXML {
             profileId: profId,
             profileName: profName,
             extCardProfile: profId,
+            ptcptGrpNo: rawGrpVal,
             facility: detail.facility || base.facility || '0',
             filialId: filialId,
             present: isPres,
@@ -393,12 +401,45 @@ class ParkingAPIXML {
         this._activeLoadGeneration = (this._activeLoadGeneration || 0) + 1;
     }
 
+    _getAllowedGroupsSet() {
+        const raw = (typeof window !== 'undefined' && window.userGroupList !== undefined && window.userGroupList !== null)
+            ? String(window.userGroupList).trim()
+            : '-1';
+        if (!raw || raw === '-1' || raw.toLowerCase() === 'all') {
+            return null;
+        }
+        const allowed = new Set();
+        raw.split(',').forEach(part => {
+            const p = part.trim();
+            if (!p) return;
+            if (p === '-1') {
+                allowed.clear();
+                allowed.add('__ALL__');
+                return;
+            }
+            if (p.includes('-') && !p.startsWith('-')) {
+                const [s, e] = p.split('-').map(x => parseInt(x.trim(), 10));
+                if (!isNaN(s) && !isNaN(e)) {
+                    for (let n = s; n <= e; n++) allowed.add(String(n));
+                }
+            } else {
+                allowed.add(p);
+            }
+        });
+        if (allowed.has('__ALL__') || allowed.size === 0) return null;
+        return allowed;
+    }
+
     getCacheKey(companyId) {
         const effectiveParkingId = this.config.currentParkingId ||
                                    window.currentParking?.id ||
                                    (typeof localStorage !== 'undefined' ? localStorage.getItem('currentParkingId') : null) ||
                                    '1';
-        return `skidata_cache_p${effectiveParkingId}_c${companyId}`;
+        const rawGrp = (typeof window !== 'undefined' && window.userGroupList !== undefined && window.userGroupList !== null)
+            ? String(window.userGroupList).trim()
+            : '-1';
+        const grpScope = (!rawGrp || rawGrp === '-1' || rawGrp.toLowerCase() === 'all') ? 'all' : rawGrp.replace(/[^0-9,-]/g, '');
+        return `skidata_cache_v2_p${effectiveParkingId}_c${companyId}_g${grpScope}`;
     }
 
     _saveToLocalCache(cacheKey, companyId, timestamp, subscribers) {
@@ -587,6 +628,11 @@ class ParkingAPIXML {
                     profileId: profId,
                     profileName: profName,
                     extCardProfile: profId,
+                    ptcptGrpNo: (ident.ptcptGrpNo !== undefined && ident.ptcptGrpNo !== null && String(ident.ptcptGrpNo).trim() !== '')
+                        ? String(ident.ptcptGrpNo).trim()
+                        : ((consumer.ptcptGrpNo !== undefined && consumer.ptcptGrpNo !== null && String(consumer.ptcptGrpNo).trim() !== '')
+                            ? String(consumer.ptcptGrpNo).trim()
+                            : '-1'),
                     facility: consumer.facility || '0',
                     filialId: consumer.filialId || '2240',
                     presence: isPres,
@@ -597,8 +643,16 @@ class ParkingAPIXML {
                 };
             });
             
-            // Render initial table immediately
-            onBasicLoaded(basicSubscribers, false);
+            const allowedGroups = this._getAllowedGroupsSet();
+            const isGroupRestricted = allowedGroups !== null;
+
+            // Render initial table immediately ONLY when user is unrestricted by group
+            // (basic /consumers response does not contain ptcptGrpNo, so restricted users wait for /consumersdetail)
+            if (!isGroupRestricted) {
+                onBasicLoaded(basicSubscribers, false);
+            } else if (onProgress) {
+                onProgress({ percent: 10, message: 'טוען מנויים לפי הרשאות קבוצה...' });
+            }
 
             if (subscriberCount === 0) {
                 const emptyTs = Date.now();
@@ -630,9 +684,9 @@ class ParkingAPIXML {
                         const bulkRes = await this.getContractConsumersDetail(companyId);
                         if (isCancelled()) return;
 
-                        if (bulkRes.success && bulkRes.data) {
+                        if (bulkRes.success && bulkRes.data !== undefined && bulkRes.data !== null) {
                             const detailList = Array.isArray(bulkRes.data) ? bulkRes.data : [bulkRes.data];
-                            if (detailList.length > 0) {
+                            if (detailList.length > 0 || isGroupRestricted) {
                                 detailList.forEach(detail => {
                                     const consumerNode = detail.consumer || detail || {};
                                     const sid = String(consumerNode.id || detail.id || detail.subscriberNum || '');
@@ -699,10 +753,10 @@ class ParkingAPIXML {
                                     const chunkRes = groupResponses[g];
                                     const rangeInfo = activeGroup[g];
 
-                                    if (chunkRes.success && chunkRes.data) {
+                                    if (chunkRes.success && chunkRes.data !== undefined && chunkRes.data !== null) {
                                         const detailList = Array.isArray(chunkRes.data) ? chunkRes.data : [chunkRes.data];
                                         // Detect older Skidata WAR bug where minId/maxId returns only 1 item (id == minId)
-                                        if (rangeInfo.count > 2 && detailList.length <= 1) {
+                                        if (!isGroupRestricted && rangeInfo.count > 2 && detailList.length <= 1) {
                                             rangeBugDetected = true;
                                             break;
                                         }
@@ -764,7 +818,10 @@ class ParkingAPIXML {
 
                                 // Batch UI update once per chunk group if not the final group
                                 if (onChunkLoaded && loadedCount < subscriberCount) {
-                                    onChunkLoaded(basicSubscribers, loadedCount, subscriberCount);
+                                    const chunkVisible = isGroupRestricted
+                                        ? basicSubscribers.filter(s => s.hasFullDetails && allowedGroups.has(String(s.ptcptGrpNo ?? '-1').trim()))
+                                        : basicSubscribers;
+                                    onChunkLoaded(chunkVisible, loadedCount, subscriberCount);
                                 }
                             }
                             bulkSucceeded = allChunksOk;
@@ -803,7 +860,7 @@ class ParkingAPIXML {
                         batchResults.forEach((updated, idx) => {
                             const originalIndex = i + idx;
                             basicSubscribers[originalIndex] = updated;
-                            if (onDetailLoaded) {
+                            if (onDetailLoaded && !isGroupRestricted) {
                                 onDetailLoaded(updated, originalIndex);
                             }
                         });
@@ -824,10 +881,14 @@ class ParkingAPIXML {
                 if (isCancelled()) return;
 
                 const finishTimestamp = Date.now();
-                onBasicLoaded(basicSubscribers, false, finishTimestamp);
+                const finalSubscribersList = isGroupRestricted
+                    ? basicSubscribers.filter(s => s.hasFullDetails && allowedGroups.has(String(s.ptcptGrpNo ?? '-1').trim()))
+                    : basicSubscribers;
 
-                if (shouldCacheCompany) {
-                    this._saveToLocalCache(cacheKey, companyId, finishTimestamp, basicSubscribers);
+                onBasicLoaded(finalSubscribersList, false, finishTimestamp);
+
+                if (shouldCacheCompany && finalSubscribersList.length >= 200) {
+                    this._saveToLocalCache(cacheKey, companyId, finishTimestamp, finalSubscribersList);
                 } else {
                     try { localStorage.removeItem(cacheKey); } catch (e) {}
                 }
@@ -835,11 +896,11 @@ class ParkingAPIXML {
                 if (onProgress) {
                     onProgress({
                         percent: 100,
-                        message: `הושלמה טעינת ${basicSubscribers.length} מנויים`
+                        message: `הושלמה טעינת ${finalSubscribersList.length} מנויים`
                     });
                 }
                 if (onComplete) {
-                    onComplete(basicSubscribers, false, finishTimestamp);
+                    onComplete(finalSubscribersList, false, finishTimestamp);
                 }
             }, 10);
 

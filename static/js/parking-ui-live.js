@@ -9,6 +9,8 @@ class ParkingUIIntegrationXML {
         this.currentContract = null; // Contract = Company
         this.subscribers = [];
         this.isLoading = false;
+        this.parkingGroups = [];
+        this.parkingGroupsMap = new Map();
 
         // Sorting state
         this.currentSortField = null;
@@ -102,6 +104,144 @@ class ParkingUIIntegrationXML {
     }
 
     /**
+     * Load parking group names from Supabase (via Flask API)
+     */
+    async loadParkingGroups(projectNumber) {
+        this.parkingGroups = [];
+        this.parkingGroupsMap = new Map();
+        if (!projectNumber) return;
+        try {
+            const resp = await fetch(`/api/company-manager/groups?project_number=${encodeURIComponent(projectNumber)}`);
+            const data = await resp.json();
+            if (data.success && Array.isArray(data.groups)) {
+                this.parkingGroups = data.groups;
+                data.groups.forEach(g => {
+                    this.parkingGroupsMap.set(String(g.group_number), g.group_name);
+                });
+            }
+            if (data.group_list !== undefined && data.group_list !== null && String(data.group_list).trim() !== '') {
+                window.userGroupList = String(data.group_list).trim();
+            }
+        } catch (err) {
+            console.warn('[Groups] Failed to load parking groups:', err);
+        }
+    }
+
+    /**
+     * Parse user's allowed groups from window.userGroupList.
+     * Returns null if unrestricted (-1 / empty / all), otherwise a Set of allowed group number strings.
+     */
+    getAllowedGroupsSet() {
+        const raw = (window.userGroupList !== undefined && window.userGroupList !== null)
+            ? String(window.userGroupList).trim()
+            : '-1';
+        if (!raw || raw === '-1' || raw.toLowerCase() === 'all') {
+            return null;
+        }
+        const allowed = new Set();
+        raw.split(',').forEach(part => {
+            const p = part.trim();
+            if (!p) return;
+            if (p === '-1') {
+                allowed.clear();
+                allowed.add('__ALL__');
+                return;
+            }
+            if (p.includes('-') && !p.startsWith('-')) {
+                const [s, e] = p.split('-').map(x => parseInt(x.trim(), 10));
+                if (!isNaN(s) && !isNaN(e)) {
+                    for (let n = s; n <= e; n++) allowed.add(String(n));
+                }
+            } else {
+                allowed.add(p);
+            }
+        });
+        if (allowed.has('__ALL__') || allowed.size === 0) return null;
+        return allowed;
+    }
+
+    /**
+     * Check whether a subscriber belongs to a group the current user is allowed to view
+     */
+    isSubscriberAllowedByGroup(subscriber) {
+        const allowed = this.getAllowedGroupsSet();
+        if (allowed === null) return true;
+        const rawGrp = subscriber?.ptcptGrpNo ?? subscriber?.identification?.ptcptGrpNo ?? '-1';
+        const grpStr = String(rawGrp).trim();
+        return allowed.has(grpStr);
+    }
+
+    /**
+     * Resolve display name for a ptcptGrpNo value (-1 => 'כללי')
+     */
+    getGroupDisplayName(ptcptGrpNo) {
+        const raw = (ptcptGrpNo !== undefined && ptcptGrpNo !== null && String(ptcptGrpNo).trim() !== '')
+            ? String(ptcptGrpNo).trim()
+            : '-1';
+        if (raw === '-1') return 'כללי';
+        if (this.parkingGroupsMap && this.parkingGroupsMap.has(raw)) {
+            return this.parkingGroupsMap.get(raw);
+        }
+        if (raw === '0') return 'כללי';
+        return `קבוצה ${raw}`;
+    }
+
+    /**
+     * Populate the #editGroup <select> inside the subscriber modal
+     */
+    populateGroupSelect(currentGroupVal = '-1', isNewSubscriber = false) {
+        const select = document.getElementById('editGroup');
+        if (!select) return;
+
+        const allowed = this.getAllowedGroupsSet();
+        let normalizedCur = (currentGroupVal !== undefined && currentGroupVal !== null && String(currentGroupVal).trim() !== '')
+            ? String(currentGroupVal).trim()
+            : '-1';
+        if (normalizedCur === '0' && !this.parkingGroupsMap.has('0') && allowed === null) {
+            normalizedCur = '-1';
+        }
+
+        select.innerHTML = '';
+        const addedValues = new Set();
+
+        const addOpt = (val, label) => {
+            const vStr = String(val);
+            if (addedValues.has(vStr)) return;
+            const opt = document.createElement('option');
+            opt.value = vStr;
+            opt.textContent = label;
+            select.appendChild(opt);
+            addedValues.add(vStr);
+        };
+
+        if (allowed === null) {
+            // Unrestricted user (-1): allow 'כללי' + all configured groups
+            addOpt('-1', 'כללי');
+            this.parkingGroups.forEach(g => {
+                addOpt(String(g.group_number), `${g.group_name} (${g.group_number})`);
+            });
+            if (!isNewSubscriber && !addedValues.has(normalizedCur) && normalizedCur !== '-1') {
+                addOpt(normalizedCur, this.getGroupDisplayName(normalizedCur));
+            }
+            select.value = addedValues.has(normalizedCur) ? normalizedCur : '-1';
+        } else {
+            // Restricted user: only show their allowed groups
+            const sortedAllowed = Array.from(allowed).sort((a, b) => Number(a) - Number(b));
+            sortedAllowed.forEach(numStr => {
+                const name = this.parkingGroupsMap.has(numStr)
+                    ? `${this.parkingGroupsMap.get(numStr)} (${numStr})`
+                    : `קבוצה ${numStr}`;
+                addOpt(numStr, name);
+            });
+            if (!isNewSubscriber && addedValues.has(normalizedCur)) {
+                select.value = normalizedCur;
+            } else if (sortedAllowed.length > 0) {
+                select.value = sortedAllowed[0];
+            }
+        }
+    }
+
+    /**
      * Apply filters to current subscribers
      */
     applyFilters(preserveScroll = false) {
@@ -111,7 +251,7 @@ class ParkingUIIntegrationXML {
         const presenceFilter = document.getElementById('filterPresence')?.value || '';
         const dateFilter = document.getElementById('filterDate')?.value || '';
 
-        let filtered = [...this.subscribers];
+        let filtered = this.subscribers.filter(s => this.isSubscriberAllowedByGroup(s));
 
         // Apply search filter
         if (searchTerm) {
@@ -125,7 +265,8 @@ class ParkingUIIntegrationXML {
                 s.lpn1?.includes(searchTerm) ||
                 s.lpn2?.includes(searchTerm) ||
                 s.lpn3?.includes(searchTerm) ||
-                s.tagNum?.toLowerCase().includes(searchTerm)
+                s.tagNum?.toLowerCase().includes(searchTerm) ||
+                this.getGroupDisplayName(s.ptcptGrpNo).toLowerCase().includes(searchTerm)
             );
         }
 
@@ -206,6 +347,9 @@ class ParkingUIIntegrationXML {
 
             if (result.success && result.parkings) {
                 // Got parkings from Flask
+                if (result.group_list !== undefined && result.group_list !== null) {
+                    window.userGroupList = String(result.group_list).trim() || '-1';
+                }
 
                 // Use parkings instead of contracts/companies
                 const parkings = result.parkings;
@@ -328,6 +472,9 @@ class ParkingUIIntegrationXML {
         // Store parking info
         this.currentParking = parking;
         window.currentParking = parking;
+
+        // Load parking group names for this project_number
+        await this.loadParkingGroups(parking.project_number || parking.description || '');
 
         // Update user display with parking name
         if (typeof loadCurrentUser === 'function') {
@@ -916,6 +1063,9 @@ class ParkingUIIntegrationXML {
             const validUntil = new Date(subscriber.validUntil || subscriber.xValidUntil || '2030-12-31');
             const isExpired = validUntil < new Date();
 
+            const grpNum = (subscriber.ptcptGrpNo !== undefined && subscriber.ptcptGrpNo !== null && String(subscriber.ptcptGrpNo).trim() !== '') ? String(subscriber.ptcptGrpNo).trim() : '-1';
+            const grpName = this.getGroupDisplayName(grpNum);
+
             targetRow.innerHTML = `
                 <td>${subscriber.companyNum || ''}</td>
                 <td>${subscriber.companyName || ''}</td>
@@ -928,6 +1078,7 @@ class ParkingUIIntegrationXML {
                 <td>${subscriber.lpn3 || ''}</td>
                 <td class="${isExpired ? 'status-inactive' : 'status-active'}">${this.formatDate(validUntil) || ''}</td>
                 <td style="color: #888;" title="פרופיל ${subscriber.profile || ''}">${subscriber.profileName || (subscriber.profile ? `פרופיל ${subscriber.profile}` : '')}</td>
+                <td title="קבוצה ${grpNum}">${grpName}</td>
                 <td style="text-align: center; font-size: 18px;">${subscriber.presence || subscriber.present ? '✅' : '❌'}</td>
             `;
 
@@ -1355,6 +1506,9 @@ class ParkingUIIntegrationXML {
                 this.editSubscriber(currentSubscriber);
             };
 
+            const grpNum2 = (subscriber.ptcptGrpNo !== undefined && subscriber.ptcptGrpNo !== null && String(subscriber.ptcptGrpNo).trim() !== '') ? String(subscriber.ptcptGrpNo).trim() : '-1';
+            const grpName2 = this.getGroupDisplayName(grpNum2);
+
             targetRow.innerHTML = `
                 <td>${subscriber.companyNum || ''}</td>
                 <td>${subscriber.companyName || ''}</td>
@@ -1367,6 +1521,7 @@ class ParkingUIIntegrationXML {
                 <td>${subscriber.vehicle3 || subscriber.lpn3 || ''}</td>
                 <td class="${isExpired ? 'status-inactive' : 'status-active'}">${this.formatDate(subscriber.validUntil || subscriber.xValidUntil)}</td>
                 <td style="color: #888;" title="פרופיל ${subscriber.profile || ''}">${subscriber.profileName || (subscriber.profile ? `פרופיל ${subscriber.profile}` : '')}</td>
+                <td title="קבוצה ${grpNum2}">${grpName2}</td>
                 <td style="text-align: center; font-size: 18px;">${subscriber.presence || subscriber.present ? '✅' : '❌'}</td>
             `;
 
@@ -1581,6 +1736,12 @@ class ParkingUIIntegrationXML {
             let aVal = a[this.currentSortField];
             let bVal = b[this.currentSortField];
 
+            // Handle group name sorting
+            if (this.currentSortField === 'groupName') {
+                aVal = this.getGroupDisplayName(a.ptcptGrpNo);
+                bVal = this.getGroupDisplayName(b.ptcptGrpNo);
+            }
+
             // Handle dates
             if (this.currentSortField === 'validUntil' || this.currentSortField === 'validFrom') {
                 aVal = new Date(aVal || '1900-01-01');
@@ -1693,6 +1854,9 @@ class ParkingUIIntegrationXML {
                             // Map profile correctly
                             profile: detail.identification?.usageProfile?.id || detail.profile || subscriber.profile,
                             profileName: detail.identification?.usageProfile?.name || detail.profileName || subscriber.profileName,
+                            ptcptGrpNo: (detail.identification?.ptcptGrpNo !== undefined && detail.identification?.ptcptGrpNo !== null && String(detail.identification.ptcptGrpNo).trim() !== '')
+                                ? String(detail.identification.ptcptGrpNo).trim()
+                                : (subscriber.ptcptGrpNo ?? '-1'),
                             // Map dates
                             validFrom: detail.identification?.validFrom || detail.validFrom || subscriber.validFrom,
                             validUntil: detail.identification?.validUntil || detail.validUntil || subscriber.validUntil,
@@ -1811,17 +1975,20 @@ class ParkingUIIntegrationXML {
         const prevScrollTop = (preserveScroll && tableContainer) ? tableContainer.scrollTop : 0;
         const prevWindowScrollY = preserveScroll ? window.scrollY : null;
 
+        const visibleSubscribers = (subscribers || []).filter(s => this.isSubscriberAllowedByGroup(s));
         const nowMs = Date.now();
-        const rowsHtml = new Array(subscribers.length);
+        const rowsHtml = new Array(visibleSubscribers.length);
 
-        for (let i = 0; i < subscribers.length; i++) {
-            const subscriber = subscribers[i];
+        for (let i = 0; i < visibleSubscribers.length; i++) {
+            const subscriber = visibleSubscribers[i];
             const subNum = subscriber.subscriberNum || subscriber.id || '';
             const rawValidUntil = subscriber.validUntil || subscriber.xValidUntil || '2030-12-31';
             const isExpired = new Date(rawValidUntil).getTime() < nowMs;
             const tag = subscriber.tagNum || subscriber.cardno || '';
             const profId = subscriber.profile || subscriber.extCardProfile || '';
             const profText = subscriber.profileName || (profId ? `פרופיל ${profId}` : '');
+            const grpNum = (subscriber.ptcptGrpNo !== undefined && subscriber.ptcptGrpNo !== null && String(subscriber.ptcptGrpNo).trim() !== '') ? String(subscriber.ptcptGrpNo).trim() : '-1';
+            const grpText = this.getGroupDisplayName(grpNum);
             const isPresent = subscriber.presence || subscriber.present;
             const rowTitle = !subscriber.hasFullDetails ? ' title="לחץ לצפייה או עריכת מנוי"' : '';
 
@@ -1837,6 +2004,7 @@ class ParkingUIIntegrationXML {
                 `<td>${subscriber.vehicle3 || subscriber.lpn3 || ''}</td>` +
                 `<td class="${isExpired ? 'status-inactive' : 'status-active'}">${this.formatDate(rawValidUntil) || ''}</td>` +
                 `<td style="color: #888;" title="פרופיל ${profId}">${profText}</td>` +
+                `<td title="קבוצה ${grpNum}">${grpText}</td>` +
                 `<td style="text-align: center; font-size: 18px;">${isPresent ? '✅' : '❌'}</td>` +
                 `</tr>`;
         }
@@ -2137,6 +2305,9 @@ class ParkingUIIntegrationXML {
                         profileId: profId,
                         profileName: profName,
                         extCardProfile: profId,
+                        ptcptGrpNo: (ident.ptcptGrpNo !== undefined && ident.ptcptGrpNo !== null && String(ident.ptcptGrpNo).trim() !== '')
+                            ? String(ident.ptcptGrpNo).trim()
+                            : (subscriber.ptcptGrpNo ?? '-1'),
                         validFrom: vFrom,
                         validUntil: vUntil,
                         xValidFrom: vFrom,
@@ -2305,7 +2476,11 @@ class ParkingUIIntegrationXML {
                 const hasTag = Boolean(tagNum && tagNum.trim() !== '');
                 const identType = hasTag ? '54' : '55';
                 const cardClass = hasTag ? '1' : '0';
-                const ptcptGrp = currentSubscriber?.ptcptGrpNo || currentSubscriber?.identification?.ptcptGrpNo || '0';
+                const ptcptGrp = (subscriberData.ptcptGrpNo !== undefined && subscriberData.ptcptGrpNo !== null && String(subscriberData.ptcptGrpNo).trim() !== '')
+                    ? String(subscriberData.ptcptGrpNo).trim()
+                    : ((currentSubscriber?.ptcptGrpNo !== undefined && currentSubscriber?.ptcptGrpNo !== null && String(currentSubscriber.ptcptGrpNo).trim() !== '')
+                        ? String(currentSubscriber.ptcptGrpNo).trim()
+                        : (currentSubscriber?.identification?.ptcptGrpNo ?? '-1'));
                 const currentPres = currentSubscriber?.presence || currentSubscriber?.present ? 'true' : 'false';
                 const ignPres = currentSubscriber?.ignorePresence ? '1' : '0';
 
@@ -2381,6 +2556,9 @@ class ParkingUIIntegrationXML {
                 const fullName = `${lastName} ${firstName}`.trim();
 
                 const newHasTag = Boolean(subscriberData.tagNum && subscriberData.tagNum.trim() !== '');
+                const newPtcptGrp = (subscriberData.ptcptGrpNo !== undefined && subscriberData.ptcptGrpNo !== null && String(subscriberData.ptcptGrpNo).trim() !== '')
+                    ? String(subscriberData.ptcptGrpNo).trim()
+                    : '-1';
                 consumerData = {
                     consumer: {
                         id: '',  // Empty for new subscriber
@@ -2401,14 +2579,13 @@ class ParkingUIIntegrationXML {
                         identificationType: newHasTag ? '54' : '55',
                         validFrom: formatDateWithTimezone(subscriberData.validFrom),
                         validUntil: formatDateWithTimezone(subscriberData.validUntil),
-
-                        status: '0',  // Active
-                        ptcptGrpNo: '-1',
-                        chrgOvdrftAcct: '0',
                         usageProfile: {
                             id: subscriberData.profileId || '1',
                             name: subscriberData.profile || 'Standard'
-                        }
+                        },
+                        status: '0',  // Active
+                        ptcptGrpNo: newPtcptGrp,
+                        chrgOvdrftAcct: '0'
                     },
                     displayText: '-1',
                     limit: '9999900',
@@ -2626,6 +2803,7 @@ class ParkingUIIntegrationXML {
                             cardno: subscriberData.tagNum || tagNum || this.subscribers[index].cardno || '',
                             profile: subscriberData.profileId,
                             profileName: subscriberData.profile,
+                            ptcptGrpNo: consumerData.identification?.ptcptGrpNo ?? this.subscribers[index].ptcptGrpNo ?? '-1',
                             // Keep current presence - it will be updated from server on next load
                             presence: this.subscribers[index].presence,
                             // DO NOT update 'present' - it's read-only from server
@@ -2667,7 +2845,8 @@ class ParkingUIIntegrationXML {
                         validFrom: subscriberData.validFrom || '',
                         validUntil: subscriberData.validUntil || '',
                         profile: subscriberData.profile || subscriberData.profileId || '',
-                        profileName: subscriberData.profileName || ''
+                        profileName: subscriberData.profileName || '',
+                        ptcptGrpNo: consumerData.identification?.ptcptGrpNo ?? subscriberData.ptcptGrpNo ?? '-1'
                     };
 
                     // Add to subscribers array
@@ -2694,6 +2873,9 @@ class ParkingUIIntegrationXML {
                         const validUntil = new Date(newSubscriber.validUntil || '2030-12-31');
                         const isExpired = validUntil < new Date();
 
+                        const newGrpNum = newSubscriber.ptcptGrpNo ?? '-1';
+                        const newGrpName = this.getGroupDisplayName(newGrpNum);
+
                         newRow.innerHTML = `
                             <td>${newSubscriber.companyNum || ''}</td>
                             <td>${newSubscriber.companyName || ''}</td>
@@ -2706,6 +2888,7 @@ class ParkingUIIntegrationXML {
                             <td>${newSubscriber.vehicle3 || ''}</td>
                             <td class="${isExpired ? 'status-inactive' : 'status-active'}">${this.formatDate(newSubscriber.validUntil) || ''}</td>
                             <td style="color: #888;" title="פרופיל ${newSubscriber.profile || ''}">${newSubscriber.profileName || `פרופיל ${newSubscriber.profile || ''}`}</td>
+                            <td title="קבוצה ${newGrpNum}">${newGrpName}</td>
                             <td style="text-align: center; font-size: 18px;">${newSubscriber.presence ? '✅' : '❌'}</td>
                         `;
 
@@ -2974,11 +3157,12 @@ class ParkingUIIntegrationXML {
             'תחילת תוקף',
             'בתוקף עד',
             'פרופיל',
+            'קבוצה',
             'נוכחות'
         ];
 
         // Create CSV rows
-        const rows = this.subscribers.map(subscriber => {
+        const rows = this.subscribers.filter(s => this.isSubscriberAllowedByGroup(s)).map(subscriber => {
 
             return [
                 subscriber.companyNum || '',
@@ -2993,6 +3177,7 @@ class ParkingUIIntegrationXML {
                 this.formatDate(subscriber.validFrom || subscriber.xValidFrom) || '',
                 this.formatDate(subscriber.validUntil || subscriber.xValidUntil) || '',
                 subscriber.profileName || subscriber.profile || subscriber.extCardProfile || '',
+                this.getGroupDisplayName(subscriber.ptcptGrpNo),
                 subscriber.presence || subscriber.present ? 'נוכח' : 'לא נוכח'
             ];
         });
@@ -3137,6 +3322,7 @@ class ParkingUIIntegrationXML {
                     validUntil: document.getElementById('editValidUntil').value,
                     profileId: profileSelect.value || '1',
                     profile: selectedOption?.getAttribute('data-profile-name') || selectedOption?.text || 'regular',
+                    ptcptGrpNo: document.getElementById('editGroup')?.value ?? '-1',
                     email: document.getElementById('editEmail')?.value || '',
                     isNew: !window.editingSubscriber,  // New subscriber if editingSubscriber is null
                     isGuest: document.getElementById('editFirstName').value === 'אורח' ||
