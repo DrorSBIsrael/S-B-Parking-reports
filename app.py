@@ -3227,6 +3227,53 @@ def clean_phone_number(phone):
         cleaned = '972' + cleaned
     return cleaned
 
+def normalize_group_list(raw_val):
+    """ניקוי ואימות שדה group_list (ברירת מחדל '-1' = כללי/הכל, או רשימת מספרים כגון '2' או '2,4')"""
+    if raw_val is None:
+        return '-1', None
+    val = str(raw_val).strip()
+    if not val or val == '-1' or val.lower() == 'all':
+        return '-1', None
+    parts = [p.strip() for p in val.split(',') if p.strip() != '']
+    if not parts:
+        return '-1', None
+    cleaned = []
+    for p in parts:
+        if p == '-1':
+            return '-1', None
+        if not p.isdigit():
+            return None, 'מספרי קבוצות חייבים להיות -1 (כללי) או מספרים מופרדים בפסיק (לדוגמא: 2 או 2,4)'
+        if p not in cleaned:
+            cleaned.append(p)
+    return ','.join(cleaned), None
+
+
+def parse_allowed_groups(group_list_val):
+    """מחזיר None אם המשתמש מורשה לכל הקבוצות (-1 / ריק), או set של מספרי קבוצות מורשות כמחרוזות."""
+    if group_list_val is None:
+        return None
+    val = str(group_list_val).strip()
+    if not val or val == '-1' or val.lower() == 'all':
+        return None
+    allowed = set()
+    for part in val.split(','):
+        part = part.strip()
+        if not part:
+            continue
+        if part == '-1':
+            return None
+        if '-' in part and not part.startswith('-'):
+            try:
+                start_s, end_s = part.split('-', 1)
+                for n in range(int(start_s.strip()), int(end_s.strip()) + 1):
+                    allowed.add(str(n))
+            except Exception:
+                pass
+        else:
+            allowed.add(part)
+    return allowed if allowed else None
+
+
 @app.route('/api/parking-manager/create-user', methods=['POST'])
 
 def parking_manager_create_user():
@@ -3254,6 +3301,9 @@ def parking_manager_create_user():
        email = data.get('email', '').strip() if data.get('email') else ''
        permissions = data.get('permissions', 'B2').strip() if data.get('permissions') else 'B2'
        company_list = data.get('company_list', '').strip() if data.get('company_list') else ''
+       group_list, group_err = normalize_group_list(data.get('group_list', '-1'))
+       if group_err:
+           return jsonify({'success': False, 'message': group_err})
        access_level = data.get('access_level', 'single_parking').strip() if data.get('access_level') else 'single_parking'
        phone_number = data.get('phone_number', '').strip() if data.get('phone_number') else ''
        
@@ -3341,6 +3391,7 @@ def parking_manager_create_user():
            'code_expires_at': None,
            'password_expires_at': None,
            'company_list': company_list if company_list else None,
+           'group_list': group_list,
            'phone_number': clean_phone_number(phone_number),
            'permissions': permissions,  # Store user permissions
            'counting': new_counting
@@ -3348,8 +3399,15 @@ def parking_manager_create_user():
        
        print(f"💾 Creating COMPANY MANAGER user for parking: {manager_data['project_number']} ({manager_data['parking_name']})")
        
-       # הוספת המשתמש למסד הנתונים
-       result = supabase.table('user_parkings').insert(new_user_data).execute()
+       # הוספת המשתמש למסד הנתונים (עם fallback אם העמודה group_list טרם נוספה)
+       try:
+           result = supabase.table('user_parkings').insert(new_user_data).execute()
+       except Exception as insert_err:
+           if 'group_list' in str(insert_err):
+               new_user_data.pop('group_list', None)
+               result = supabase.table('user_parkings').insert(new_user_data).execute()
+           else:
+               raise
        
        if result.data:
            print(f" Company manager created successfully: {username} (ID: {next_user_id}) - FOR PARKING: {manager_data['project_number']} ({manager_data['parking_name']})")
@@ -3430,6 +3488,10 @@ def parking_manager_update_user():
         email = data.get('email', '').strip()
         permissions = data.get('permissions', 'B2').strip()  # Default to 'B2' if not provided
         company_list = data.get('company_list', '').strip()  # וידוא קליטת company_list
+        has_group_list_param = 'group_list' in data
+        group_list, group_err = normalize_group_list(data.get('group_list', '-1')) if has_group_list_param else ('-1', None)
+        if group_err:
+            return jsonify({'success': False, 'message': group_err})
         access_level = data.get('access_level', 'single_parking').strip()
         phone_number = data.get('phone_number', '').strip() if data.get('phone_number') else ''
         
@@ -3520,12 +3582,21 @@ def parking_manager_update_user():
             'updated_at': current_time,
             'phone_number': clean_phone_number(phone_number)
         }
+        if has_group_list_param:
+            update_data['group_list'] = group_list
         
         print(f"💾 Updating user {user_id} in parking: {manager_data['project_number']} ({manager_data['parking_name']})")
         print(f" Update data: {update_data}")
         
-        # עדכון המשתמש במסד הנתונים
-        result = supabase.table('user_parkings').update(update_data).eq('user_id', user_id).eq('project_number', manager_data['project_number']).execute()
+        # עדכון המשתמש במסד הנתונים (עם fallback אם העמודה group_list טרם נוספה)
+        try:
+            result = supabase.table('user_parkings').update(update_data).eq('user_id', user_id).eq('project_number', manager_data['project_number']).execute()
+        except Exception as upd_err:
+            if 'group_list' in str(upd_err):
+                update_data.pop('group_list', None)
+                result = supabase.table('user_parkings').update(update_data).eq('user_id', user_id).eq('project_number', manager_data['project_number']).execute()
+            else:
+                raise
         
         if result.data:
             print(f" User updated successfully: {username} (ID: {user_id}) - FOR PARKING: {manager_data['project_number']} ({manager_data['parking_name']})")
@@ -3632,10 +3703,16 @@ def company_manager_page():
         return redirect(url_for('login_page'))
     
     # בדיקת הרשאות מנהל חברה
+    group_list = '-1'
     try:
-        user_result = supabase.table('user_parkings').select(
-            'code_type, access_level, permissions, company_list, project_number'
-        ).eq('email', session['user_email']).execute()
+        try:
+            user_result = supabase.table('user_parkings').select(
+                'code_type, access_level, permissions, company_list, group_list, project_number'
+            ).eq('email', session['user_email']).execute()
+        except Exception:
+            user_result = supabase.table('user_parkings').select(
+                'code_type, access_level, permissions, company_list, project_number'
+            ).eq('email', session['user_email']).execute()
         
         if not user_result.data:
             print(f" User not found: {session['user_email']}")
@@ -3646,6 +3723,8 @@ def company_manager_page():
         access_level = user_data.get('access_level')
         permissions = user_data.get('permissions', '')
         company_list = user_data.get('company_list', '')
+        raw_group_list = user_data.get('group_list')
+        group_list = str(raw_group_list).strip() if raw_group_list is not None and str(raw_group_list).strip() != '' else '-1'
         project_number = user_data.get('project_number')
         
         # בדיקה שזה מנהל חברה
@@ -3666,6 +3745,7 @@ def company_manager_page():
         # שמירת נתונים ב-session לשימוש ב-API
         session['user_permissions'] = permissions
         session['user_company_list'] = company_list
+        session['user_group_list'] = group_list
         session['user_project_number'] = project_number
         session['user_access_level'] = access_level
             
@@ -3675,6 +3755,7 @@ def company_manager_page():
     
     response = make_response(render_template('parking_subscribers.html',
                                             company_list=company_list,
+                                            group_list=group_list,
                                             permissions=permissions,
                                             user_email=session['user_email']))
     # Add no-cache headers to prevent browser caching issues
@@ -3861,9 +3942,14 @@ def company_manager_get_parkings():
         # User authenticated
         
         # קבלת נתוני המשתמש
-        user_result = supabase.table('user_parkings').select(
-            'project_number, company_list, access_level, permissions'
-        ).eq('email', session['user_email']).execute()
+        try:
+            user_result = supabase.table('user_parkings').select(
+                'project_number, company_list, group_list, access_level, permissions'
+            ).eq('email', session['user_email']).execute()
+        except Exception:
+            user_result = supabase.table('user_parkings').select(
+                'project_number, company_list, access_level, permissions'
+            ).eq('email', session['user_email']).execute()
         
         if not user_result.data:
             # User not found in DB
@@ -3871,6 +3957,9 @@ def company_manager_get_parkings():
         
         user_data = user_result.data[0]
         company_list = user_data.get('company_list', '')
+        raw_group_list = user_data.get('group_list')
+        group_list = str(raw_group_list).strip() if raw_group_list is not None and str(raw_group_list).strip() != '' else '-1'
+        session['user_group_list'] = group_list
         permissions = user_data.get('permissions', '')
         
         # User data loaded
@@ -3958,12 +4047,52 @@ def company_manager_get_parkings():
             'success': True,
             'parkings': parkings,
             'user_permissions': permissions,
-            'company_list': company_list
+            'company_list': company_list,
+            'group_list': group_list
         })
         
     except Exception as e:
         # Error getting parkings: {str(e)}")
         return jsonify({'success': False, 'message': 'שגיאה בטעינת חניונים'}), 500
+
+
+@app.route('/api/company-manager/groups', methods=['GET'])
+def company_manager_get_groups():
+    """קבלת רשימת שמות הקבוצות (ptcptGrpNo) לחניון מתוך טבלת parking_groups ב-Supabase"""
+    try:
+        if 'user_email' not in session:
+            return jsonify({'success': False, 'message': 'לא מחובר'}), 401
+
+        project_number = request.args.get('project_number') or session.get('user_project_number')
+        group_list = session.get('user_group_list', '-1')
+        groups = []
+
+        if supabase and project_number:
+            try:
+                res = supabase.table('parking_groups').select(
+                    'group_number, group_name'
+                ).eq('project_number', str(project_number).strip()).order('group_number').execute()
+                if res.data:
+                    groups = [
+                        {
+                            'group_number': int(row['group_number']),
+                            'group_name': str(row['group_name']).strip()
+                        }
+                        for row in res.data
+                        if row.get('group_number') is not None and row.get('group_name') is not None
+                    ]
+            except Exception as grp_err:
+                print(f" Info: parking_groups query skipped/failed for {project_number}: {grp_err}")
+
+        return jsonify({
+            'success': True,
+            'project_number': str(project_number) if project_number else '',
+            'groups': groups,
+            'group_list': group_list
+        })
+    except Exception as e:
+        print(f" Error getting parking groups: {str(e)}")
+        return jsonify({'success': False, 'groups': [], 'group_list': session.get('user_group_list', '-1')}), 500
 
 
 @app.route('/api/company-manager/get-subscribers', methods=['GET'])
@@ -4749,6 +4878,12 @@ def company_manager_proxy():
                 # POST request with payload
                 # Check if this is a consumer creation endpoint
                 if 'contracts' in endpoint and 'consumers' in endpoint and payload:
+                    # Server-side group permission check for restricted web users
+                    allowed_groups = parse_allowed_groups(session.get('user_group_list'))
+                    if allowed_groups is not None:
+                        req_grp = str((payload.get('identification') or {}).get('ptcptGrpNo', '-1')).strip()
+                        if req_grp not in allowed_groups:
+                            return jsonify({'success': False, 'error': 'אין הרשאה ליצור מנוי בקבוצה זו'}), 403
                     # Convert JSON to XML for consumer creation
                     import xml.etree.ElementTree as ET
                     
@@ -4828,6 +4963,12 @@ def company_manager_proxy():
             elif method == 'PUT':
                 # For consumer detail updates, convert JSON to XML
                 if '/detail' in endpoint and 'consumer' in endpoint.lower():
+                    # Server-side group permission check for restricted web users
+                    allowed_groups = parse_allowed_groups(session.get('user_group_list'))
+                    if allowed_groups is not None and payload and 'identification' in payload:
+                        req_grp = str((payload.get('identification') or {}).get('ptcptGrpNo', '-1')).strip()
+                        if req_grp not in allowed_groups:
+                            return jsonify({'success': False, 'error': 'אין הרשאה לעדכן מנוי לקבוצה זו'}), 403
                     # Convert JSON payload to XML for consumer update
                     import xml.etree.ElementTree as ET
                     
@@ -4854,12 +4995,12 @@ def company_manager_proxy():
                     if 'identification' in payload:
                         ident_elem = ET.SubElement(root, 'identification')
                         for key, value in payload['identification'].items():
-                            if value:
+                            if value is not None and value != '':
                                 if key == 'usageProfile' and isinstance(value, dict):
                                     # Handle nested usageProfile
                                     usage_elem = ET.SubElement(ident_elem, 'usageProfile')
                                     for uk, uv in value.items():
-                                        if uv:
+                                        if uv is not None and uv != '':
                                             uelem = ET.SubElement(usage_elem, uk)
                                             uelem.text = str(uv)
                                 else:
@@ -5172,9 +5313,15 @@ def company_manager_proxy():
                             if not detail_elements:
                                 detail_elements = root.findall('.//consumerDetail')
                             consumers_details = []
+                            allowed_groups = parse_allowed_groups(session.get('user_group_list'))
                             for detail_elem in detail_elements:
                                 parsed = extract_fields(detail_elem)
                                 if parsed:
+                                    if allowed_groups is not None:
+                                        ident_node = parsed.get('identification') if isinstance(parsed.get('identification'), dict) else {}
+                                        sub_grp = str(ident_node.get('ptcptGrpNo', '-1')).strip()
+                                        if sub_grp not in allowed_groups:
+                                            continue
                                     consumers_details.append(parsed)
                             return jsonify({'success': True, 'data': consumers_details})
                         elif not is_detail_endpoint and 'consumer' not in endpoint.lower() and ('contracts' in endpoint or 'contract' in endpoint.lower()):
@@ -5340,6 +5487,13 @@ def company_manager_proxy():
                                     return data if data else None
                                 
                                 consumer_detail = extract_fields(detail_root) or {}
+                                
+                                allowed_groups = parse_allowed_groups(session.get('user_group_list'))
+                                if allowed_groups is not None and isinstance(consumer_detail, dict):
+                                    ident_node = consumer_detail.get('identification') if isinstance(consumer_detail.get('identification'), dict) else {}
+                                    sub_grp = str(ident_node.get('ptcptGrpNo', '-1')).strip()
+                                    if sub_grp not in allowed_groups:
+                                        return jsonify({'success': False, 'error': 'אין הרשאה לצפות במנוי מקבוצה זו'}), 403
                                 
                                 # Removed field logging for performance
                                 pass
@@ -5784,15 +5938,15 @@ def parking_manager_get_info():
         if code_type_lower not in allowed_roles:
             return jsonify({'success': False, 'message': 'אין הרשאה - נדרש קוד מנהל חניון'}), 403
         
-        # קבלת משתמשי החניון
-        parking_users = supabase.table('user_parkings').select(
-             'user_id, username, email, company_list, permissions, role, access_level, created_at, is_temp_password, counting, phone_number'
-        ).eq('project_number', user_data['project_number']).order('created_at', desc=True).execute()
-        
-        # קבלת משתמשי החניון
-        parking_users = supabase.table('user_parkings').select(
-             'user_id, username, email, company_list, permissions, role, access_level, created_at, is_temp_password, counting, phone_number'
-        ).eq('project_number', user_data['project_number']).order('created_at', desc=True).execute()
+        # קבלת משתמשי החניון (עם fallback אם העמודה group_list טרם נוספה)
+        try:
+            parking_users = supabase.table('user_parkings').select(
+                 'user_id, username, email, company_list, group_list, permissions, role, access_level, created_at, is_temp_password, counting, phone_number'
+            ).eq('project_number', user_data['project_number']).order('created_at', desc=True).execute()
+        except Exception:
+            parking_users = supabase.table('user_parkings').select(
+                 'user_id, username, email, company_list, permissions, role, access_level, created_at, is_temp_password, counting, phone_number'
+            ).eq('project_number', user_data['project_number']).order('created_at', desc=True).execute()
         
         users_list = parking_users.data
         
