@@ -3,8 +3,10 @@ import re
 import json
 import time
 import hmac
+import html as html_lib
 import hashlib
 import random
+import secrets
 import sqlite3
 import base64
 import socket
@@ -154,6 +156,19 @@ def _init_control_sqlite():
                 code_type TEXT DEFAULT 'parking_control_manager',
                 company_list TEXT DEFAULT 'ALL',
                 role TEXT DEFAULT 'parking_control_manager'
+            )
+        """)
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS control_receipt_copies (
+                token TEXT PRIMARY KEY,
+                project_number TEXT,
+                parking_name TEXT,
+                plate TEXT,
+                invoice_number TEXT,
+                payload_json TEXT NOT NULL,
+                created_by TEXT,
+                sent_to_phone TEXT,
+                created_at TEXT
             )
         """)
         # Seed default local parkings for local server operation (3050 / 473223100 = מבנה תל אביב, 421121121 = שערי צדק)
@@ -4943,15 +4958,351 @@ def api_control_update_company_quota():
         return jsonify({'success': False, 'message': str(e)})
 
 # ============================================================================
-# 10. ROUTES: TAB 4 - VEHICLE SEARCH (SUBSCRIBER OR TRANSIENT + PAYMENT DUE)
+# 10. ROUTES: TAB 4 - VEHICLE SEARCH (SUBSCRIBER, TRANSIENT & RECEIPT COPY)
 # ============================================================================
+def format_il_plate_str(plate_raw):
+    clean_p = re.sub(r'[^0-9A-Za-z]', '', str(plate_raw or '')).upper()
+    if clean_p.isdigit():
+        if len(clean_p) == 7:
+            return f"{clean_p[:2]}-{clean_p[2:5]}-{clean_p[5:]}"
+        if len(clean_p) == 8:
+            return f"{clean_p[:3]}-{clean_p[3:5]}-{clean_p[5:]}"
+    return clean_p or str(plate_raw or '')
+
+def format_receipt_dt_il(dt_str):
+    s = str(dt_str or '').strip()
+    m = re.match(r'^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}:\d{2}(?::\d{2})?)', s)
+    if m:
+        return f"{m.group(3)}/{m.group(2)}/{m.group(1)} {m.group(4)}"
+    return s
+
+def fetch_vehicle_receipts(ip, port, clean_plate="", cepan="", days=30, limit=10, parking_name_fallback="", date_str=""):
+    """
+    שולף העתקי קבלות מהבקר דרך /vehicle-api/receipt.jsp (שמאחד EJINDEX + קובצי .ej0 ב-C:\\newsys\\data\\ej\\Tran + UDBMOVEMENT + EPTLOG + TEXT_L).
+    תומך בסינון מדויק לפי תאריך (today / yesterday / YYYY-MM-DD / DD/MM/YYYY).
+    """
+    params = {
+        "days": str(max(1, min(365, int(days or 30)))),
+        "limit": str(max(1, min(25, int(limit or 10))))
+    }
+    if clean_plate:
+        params["plate"] = clean_plate
+    if cepan:
+        params["cepan"] = cepan
+    if date_str:
+        params["date"] = str(date_str).strip()
+
+    try:
+        res = make_sb_request("GET", ip, port, "/vehicle-api/receipt.jsp", params=params, timeout=7.5)
+    except Exception as e:
+        return {
+            "success": False,
+            "needs_war_update": False,
+            "operator": {"parking_name": parking_name_fallback or ""},
+            "receipts": [],
+            "message": f"שגיאת תקשורת מול שרת החניון: {e}"
+        }
+
+    status = res.get("status", 0)
+    if status == 404:
+        return {
+            "success": False,
+            "needs_war_update": True,
+            "operator": {"parking_name": parking_name_fallback or ""},
+            "receipts": [],
+            "message": "יש לעדכן את vehicle-api.war בשרת החניון לצורך הפקת העתק קבלה"
+        }
+    if status != 200 or not res.get("text"):
+        return {
+            "success": False,
+            "needs_war_update": False,
+            "operator": {"parking_name": parking_name_fallback or ""},
+            "receipts": [],
+            "message": f"שגיאה משרת החניון (HTTP {status})"
+        }
+
+    try:
+        payload = json.loads(res["text"])
+    except Exception:
+        return {
+            "success": False,
+            "needs_war_update": False,
+            "operator": {"parking_name": parking_name_fallback or ""},
+            "receipts": [],
+            "message": "תגובה לא תקינה מ-receipt.jsp בשרת החניון"
+        }
+
+    if not payload.get("success"):
+        return {
+            "success": False,
+            "needs_war_update": False,
+            "operator": {"parking_name": parking_name_fallback or ""},
+            "receipts": [],
+            "message": payload.get("message") or "לא ניתן היה לאתר העתק קבלה"
+        }
+
+    op = payload.get("operator") or {}
+    if not op.get("parking_name") and parking_name_fallback:
+        op["parking_name"] = parking_name_fallback
+
+    enriched = []
+    for r in (payload.get("receipts") or []):
+        rec = dict(r)
+        rec_plate = rec.get("plate") or clean_plate
+        rec["plate"] = rec_plate
+        rec["formatted_plate"] = format_il_plate_str(rec_plate)
+        rec["entry_time_il"] = format_receipt_dt_il(rec.get("entry_time"))
+        rec["exit_time_il"] = format_receipt_dt_il(rec.get("exit_time"))
+        rec["payment_time_il"] = format_receipt_dt_il(rec.get("payment_time"))
+        rec["copy_label"] = "העתק קבלה"
+        enriched.append(rec)
+
+    return {
+        "success": True,
+        "needs_war_update": False,
+        "operator": op,
+        "vat_rate_default": payload.get("vat_rate_default", 18.0),
+        "ej_dir_exists": bool(payload.get("ej_dir_exists")),
+        "cepan_list": payload.get("cepan_list") or [],
+        "date_filter": payload.get("date_filter") or str(date_str or ""),
+        "count": len(enriched),
+        "receipts": enriched
+    }
+
+def build_receipt_whatsapp_text(receipt, operator, formatted_plate="", public_url=""):
+    op = operator or {}
+    r = receipt or {}
+    plate_disp = formatted_plate or r.get("formatted_plate") or format_il_plate_str(r.get("plate") or "")
+    op_name = (op.get("operator_name") or "").strip()
+    comp_id = (op.get("company_id") or "").strip()
+    lot_name = (op.get("parking_name") or "").strip()
+    op_phone = (op.get("phone") or "").strip()
+
+    inv_no = str(r.get("invoice_number") or "").strip() or "-"
+    entry_t = r.get("entry_time_il") or format_receipt_dt_il(r.get("entry_time")) or "-"
+    exit_t = r.get("exit_time_il") or format_receipt_dt_il(r.get("exit_time")) or r.get("payment_time_il") or "-"
+    pay_t = r.get("payment_time_il") or format_receipt_dt_il(r.get("payment_time")) or ""
+    dur = str(r.get("duration_display") or "").strip()
+    pay_dev = str(r.get("payment_device_label") or "").strip()
+    pay_method = str(r.get("payment_method") or "תשלום חניה").strip()
+    card_last4 = str(r.get("card_last4") or "").strip()
+    approval = str(r.get("approval_code") or "").strip()
+
+    net_amt = float(r.get("net_amount") or 0.0)
+    vat_rate = float(r.get("vat_rate") or 18.0)
+    vat_amt = float(r.get("vat_amount") or 0.0)
+    total_amt = float(r.get("total_amount") or 0.0)
+
+    lines = [
+        "🧾 *העתק חשבונית מס-קבלה*",
+        "_(העתק נאמן למקור)_",
+        "━━━━━━━━━━━━━━━━"
+    ]
+    if op_name:
+        lines.append(f"🏢 *{op_name}*")
+    if comp_id:
+        lines.append(f"🆔 ח.פ / ע.מ: {comp_id}")
+    if lot_name:
+        lines.append(f"🅿️ {lot_name}")
+    if op_phone:
+        lines.append(f"📞 טלפון: {op_phone}")
+    lines.append("━━━━━━━━━━━━━━━━")
+    lines.append(f"🔢 *מספר חשבונית:* {inv_no}")
+    if plate_disp:
+        lines.append(f"🚗 *מספר רכב:* {plate_disp}")
+    lines.append(f"🕒 *שעת כניסה:* {entry_t}")
+    lines.append(f"🏁 *שעת יציאה:* {exit_t}")
+    if pay_t and pay_t != exit_t:
+        lines.append(f"💳 *שעת תשלום:* {pay_t}")
+    if dur:
+        lines.append(f"⏱️ *משך שהייה:* {dur}")
+    if pay_dev:
+        lines.append(f"🖥️ *עמדת תשלום:* {pay_dev}")
+    pm_line = f"💳 *אמצעי תשלום:* {pay_method}"
+    if card_last4:
+        pm_line += f" (****{card_last4})"
+    lines.append(pm_line)
+    if approval:
+        lines.append(f"✅ *מספר אישור:* {approval}")
+    lines.append("━━━━━━━━━━━━━━━━")
+    lines.append(f"מחיר לפני מע\"מ: ₪{net_amt:.2f}")
+    vat_rate_s = f"{int(vat_rate)}" if vat_rate == int(vat_rate) else f"{vat_rate:.2f}"
+    lines.append(f"מע\"מ ({vat_rate_s}%): ₪{vat_amt:.2f}")
+    lines.append(f"💰 *סה\"כ לתשלום: ₪{total_amt:.2f}*")
+    lines.append("━━━━━━━━━━━━━━━━")
+    if public_url:
+        lines.append("📄 *לצפייה והדפסת העתק הקבלה:*")
+        lines.append(public_url)
+    lines.append("נסיעה טובה ובטוחה!")
+    return "\n".join(lines)
+
+def save_receipt_copy_snapshot(project_number, parking_name, plate, receipt, operator, created_by="", sent_to_phone=""):
+    token = secrets.token_urlsafe(12)
+    now_iso = get_il_now().strftime("%Y-%m-%d %H:%M:%S")
+    payload = {
+        "receipt": receipt or {},
+        "operator": operator or {},
+        "plate": plate or "",
+        "formatted_plate": format_il_plate_str(plate or (receipt or {}).get("plate") or ""),
+        "parking_name": parking_name or (operator or {}).get("parking_name") or "",
+        "issued_at": format_receipt_dt_il(now_iso)
+    }
+    try:
+        with _db_lock:
+            conn = sqlite3.connect(SQLITE_CONTROL_PATH)
+            conn.execute("""
+                INSERT INTO control_receipt_copies
+                (token, project_number, parking_name, plate, invoice_number, payload_json, created_by, sent_to_phone, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                token,
+                str(project_number or ''),
+                str(parking_name or ''),
+                str(plate or ''),
+                str((receipt or {}).get("invoice_number") or ''),
+                json.dumps(payload, ensure_ascii=False),
+                str(created_by or ''),
+                str(sent_to_phone or ''),
+                now_iso
+            ))
+            conn.commit()
+            conn.close()
+        return token
+    except Exception as e:
+        print(f"Error saving receipt snapshot: {e}")
+        return ""
+
+def render_printable_receipt_html(payload):
+    op = payload.get("operator") or {}
+    r = payload.get("receipt") or {}
+    esc = html_lib.escape
+
+    op_name = esc(str(op.get("operator_name") or "מפעיל החניון"))
+    comp_id = esc(str(op.get("company_id") or ""))
+    lot_name = esc(str(op.get("parking_name") or payload.get("parking_name") or "חניון"))
+    op_phone = esc(str(op.get("phone") or ""))
+    footer = esc(str(op.get("footer") or "תודה שביקרתם — נסיעה טובה"))
+
+    inv_no = esc(str(r.get("invoice_number") or "-"))
+    plate_disp = esc(str(payload.get("formatted_plate") or r.get("formatted_plate") or format_il_plate_str(r.get("plate") or "")))
+    entry_t = esc(str(r.get("entry_time_il") or format_receipt_dt_il(r.get("entry_time")) or "-"))
+    exit_t = esc(str(r.get("exit_time_il") or format_receipt_dt_il(r.get("exit_time")) or "-"))
+    pay_t = esc(str(r.get("payment_time_il") or format_receipt_dt_il(r.get("payment_time")) or exit_t))
+    dur = esc(str(r.get("duration_display") or "-"))
+    pay_dev = esc(str(r.get("payment_device_label") or ""))
+    article = esc(str(r.get("article_name") or "דמי חניה"))
+    pay_method = esc(str(r.get("payment_method") or "תשלום חניה"))
+    card_last4 = esc(str(r.get("card_last4") or ""))
+    approval = esc(str(r.get("approval_code") or ""))
+    issued_at = esc(str(payload.get("issued_at") or ""))
+
+    net_amt = float(r.get("net_amount") or 0.0)
+    vat_rate = float(r.get("vat_rate") or 18.0)
+    vat_rate_s = f"{int(vat_rate)}" if vat_rate == int(vat_rate) else f"{vat_rate:.2f}"
+    vat_amt = float(r.get("vat_amount") or 0.0)
+    total_amt = float(r.get("total_amount") or 0.0)
+
+    card_row = f'<div class="row"><span>אמצעי תשלום</span><strong>{pay_method}{(" • ****" + card_last4) if card_last4 else ""}</strong></div>'
+    approval_row = f'<div class="row"><span>מספר אישור</span><strong>{approval}</strong></div>' if approval else ''
+    dev_row = f'<div class="row"><span>עמדת תשלום</span><strong>{pay_dev}</strong></div>' if pay_dev else ''
+    comp_id_html = f'<div class="op-sub">ח.פ / ע.מ: {comp_id}</div>' if comp_id else ''
+    phone_html = f'<div class="op-sub">טלפון: {op_phone}</div>' if op_phone else ''
+
+    return f"""<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>העתק קבלה #{inv_no} - {lot_name}</title>
+<style>
+  * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+  body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif; background: #0f172a; color: #0f172a; padding: 20px 12px 40px; min-height: 100vh; }}
+  .paper {{ position: relative; max-width: 440px; margin: 0 auto; background: #ffffff; border-radius: 16px; box-shadow: 0 20px 50px rgba(0,0,0,0.45); overflow: hidden; border: 1px solid #e2e8f0; }}
+  .watermark {{ position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%) rotate(-28deg); font-size: 56px; font-weight: 900; color: rgba(15, 23, 42, 0.055); pointer-events: none; white-space: nowrap; user-select: none; letter-spacing: 3px; }}
+  .top-bar {{ background: linear-gradient(135deg, #1e293b, #0f172a); color: #fff; padding: 18px 20px; text-align: center; }}
+  .copy-badge {{ display: inline-block; background: #f59e0b; color: #0f172a; font-weight: 900; font-size: 13px; padding: 4px 14px; border-radius: 999px; margin-bottom: 10px; letter-spacing: 0.5px; }}
+  .op-name {{ font-size: 20px; font-weight: 900; margin-bottom: 4px; }}
+  .lot-name {{ font-size: 15px; font-weight: 700; color: #93c5fd; margin-bottom: 4px; }}
+  .op-sub {{ font-size: 13px; color: #cbd5e1; margin-top: 2px; }}
+  .body {{ position: relative; padding: 20px; }}
+  .doc-title {{ text-align: center; border-bottom: 2px dashed #cbd5e1; padding-bottom: 14px; margin-bottom: 16px; }}
+  .doc-title h1 {{ font-size: 18px; font-weight: 900; color: #0f172a; }}
+  .doc-title .inv-num {{ font-size: 15px; font-weight: 800; color: #1d4ed8; margin-top: 4px; }}
+  .plate-wrap {{ display: flex; justify-content: center; margin-bottom: 16px; }}
+  .il-plate {{ display: inline-flex; align-items: stretch; direction: ltr; border: 2px solid #0f172a; border-radius: 8px; overflow: hidden; background: #facc15; box-shadow: 0 2px 6px rgba(0,0,0,0.12); }}
+  .il-strip {{ background: #1d4ed8; color: #fff; padding: 4px 7px; font-size: 10px; font-weight: 900; display: flex; flex-direction: column; justify-content: center; align-items: center; line-height: 1.1; }}
+  .il-digits {{ padding: 5px 16px; font-size: 20px; font-weight: 900; letter-spacing: 2px; color: #0f172a; font-family: monospace; }}
+  .section {{ border-bottom: 1px dashed #cbd5e1; padding-bottom: 12px; margin-bottom: 12px; }}
+  .row {{ display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 5px 0; font-size: 14px; }}
+  .row span {{ color: #475569; }}
+  .row strong {{ color: #0f172a; font-weight: 700; text-align: left; }}
+  .totals {{ background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; padding: 14px; margin-top: 8px; }}
+  .totals .row {{ padding: 4px 0; }}
+  .grand-total {{ border-top: 2px solid #0f172a; margin-top: 8px; padding-top: 10px !important; font-size: 18px !important; }}
+  .grand-total strong {{ font-size: 22px; color: #0f172a; font-weight: 900; }}
+  .footer {{ text-align: center; padding: 14px 20px 18px; background: #f8fafc; border-top: 1px solid #e2e8f0; color: #64748b; font-size: 12px; }}
+  .footer .copy-stamp {{ font-weight: 800; color: #b45309; margin-bottom: 4px; font-size: 13px; }}
+  .actions {{ max-width: 440px; margin: 16px auto 0; display: flex; gap: 10px; justify-content: center; }}
+  .btn {{ flex: 1; background: #2563eb; color: #fff; border: none; padding: 13px 18px; border-radius: 12px; font-size: 15px; font-weight: 800; cursor: pointer; }}
+  @media print {{
+    body {{ background: #fff; padding: 0; }}
+    .paper {{ box-shadow: none; border: 1px solid #cbd5e1; }}
+    .actions {{ display: none; }}
+  }}
+</style>
+</head>
+<body>
+  <div class="paper">
+    <div class="watermark">העתק קבלה</div>
+    <div class="top-bar">
+      <div class="copy-badge">העתק קבלה • נאמן למקור</div>
+      <div class="op-name">{op_name}</div>
+      <div class="lot-name">{lot_name}</div>
+      {comp_id_html}
+      {phone_html}
+    </div>
+    <div class="body">
+      <div class="doc-title">
+        <h1>חשבונית מס - קבלה (העתק)</h1>
+        <div class="inv-num">מספר חשבונית: {inv_no}</div>
+      </div>
+      {f'<div class="plate-wrap"><div class="il-plate"><div class="il-strip"><span>IL</span><span>ישראל</span></div><div class="il-digits">{plate_disp}</div></div></div>' if plate_disp else ''}
+      <div class="section">
+        <div class="row"><span>שירות</span><strong>{article}</strong></div>
+        <div class="row"><span>שעת כניסה</span><strong>{entry_t}</strong></div>
+        <div class="row"><span>שעת יציאה</span><strong>{exit_t}</strong></div>
+        <div class="row"><span>תאריך ושעת תשלום</span><strong>{pay_t}</strong></div>
+        <div class="row"><span>משך שהייה</span><strong>{dur}</strong></div>
+        {dev_row}
+        {card_row}
+        {approval_row}
+      </div>
+      <div class="totals">
+        <div class="row"><span>מחיר לפני מע&quot;מ</span><strong>₪{net_amt:.2f}</strong></div>
+        <div class="row"><span>מע&quot;מ ({vat_rate_s}%)</span><strong>₪{vat_amt:.2f}</strong></div>
+        <div class="row grand-total"><span>סה&quot;כ מחיר כללי</span><strong>₪{total_amt:.2f}</strong></div>
+      </div>
+    </div>
+    <div class="footer">
+      <div class="copy-stamp">*** העתק קבלה ***</div>
+      <div>{footer}</div>
+      {f'<div style="margin-top:4px;font-size:11px;">הופק בתאריך: {issued_at}</div>' if issued_at else ''}
+    </div>
+  </div>
+  <div class="actions">
+    <button class="btn" onclick="window.print()">🖨️ הדפסה / שמירה כ-PDF</button>
+  </div>
+</body>
+</html>"""
+
 @parking_control_bp.route('/api/parking-control/search-vehicle', methods=['GET', 'POST'])
 def api_control_search_vehicle():
     """
-    טאב 4 - חיפוש רכב מהיר כמו של הסייר + בדיקת מנוי או מזדמן וחישוב כמה צריך לשלם:
+    טאב 4 - חיפוש רכב מהיר כמו של הסייר + בדיקת מנוי או מזדמן + הפקת העתק קבלה:
     מקלידים מספר רכב ומקבלים מיד:
     - האם הוא מנוי (פרטי מנוי, חברה, תוקף, האם נוכח בחניון, תנועה אחרונה).
     - האם הוא מזדמן (שעת כניסה, משך שהייה, נתיב כניסה, האם חייב בתשלום וכמה בדיוק בש"ח).
+    - העתקי קבלות אחרונים משרת החניון (לפי מספר רכב ו/או CEPAN).
     """
     user = _get_authenticated_control_user()
     if not user:
@@ -4971,13 +5322,25 @@ def api_control_search_vehicle():
 
     ip = conn['ip_address']
     port = conn.get('port', 8443)
+    lot_name = conn.get('parking_name') or ''
+    date_filter = str(data.get('date') or data.get('receipt_date') or 'today').strip()
 
-    # Check both Subscriber and Transient Ticket in parallel for maximum speed & accuracy!
-    with ThreadPoolExecutor(max_workers=2) as ex:
+    # Check Subscriber, Transient Ticket, and Receipts (default today) in parallel for maximum speed!
+    with ThreadPoolExecutor(max_workers=3) as ex:
         f_sub = ex.submit(inspect_vehicle_by_plate, ip, port, clean_plate, "entry", False)
         f_trans = ex.submit(get_transient_ticket_info, ip, port, clean_plate, True)
+        f_rec = ex.submit(fetch_vehicle_receipts, ip, port, clean_plate, "", 30, 10, lot_name, date_filter)
         sub_res = f_sub.result()
         trans_res = f_trans.result()
+        rec_res = f_rec.result()
+
+    # If plate lookup returned 0 receipts but TicketClassificationWebService gave us an EPAN/CEPAN, retry by CEPAN!
+    if rec_res.get("success") and not rec_res.get("receipts"):
+        ep = (trans_res or {}).get("epan") or (trans_res or {}).get("ticket_id") or ""
+        if ep:
+            rec_retry = fetch_vehicle_receipts(ip, port, clean_plate, ep, 30, 10, lot_name, date_filter)
+            if rec_retry.get("success") and rec_retry.get("receipts"):
+                rec_res = rec_retry
 
     sub_res["price_info"] = trans_res
     if not sub_res.get("is_subscriber") and trans_res and trans_res.get("found"):
@@ -4985,12 +5348,7 @@ def api_control_search_vehicle():
         sub_res["present"] = True
         sub_res["last_tx"] = trans_res.get("entry_time", "")
 
-    fmt_plate = clean_plate
-    if clean_plate.isdigit():
-        if len(clean_plate) == 7:
-            fmt_plate = f"{clean_plate[:2]}-{clean_plate[2:5]}-{clean_plate[5:]}"
-        elif len(clean_plate) == 8:
-            fmt_plate = f"{clean_plate[:3]}-{clean_plate[3:5]}-{clean_plate[5:]}"
+    fmt_plate = format_il_plate_str(clean_plate)
 
     return jsonify({
         'success': True,
@@ -4999,5 +5357,158 @@ def api_control_search_vehicle():
         'is_subscriber': sub_res.get('is_subscriber', False),
         'has_active_ticket': bool(trans_res and trans_res.get('found')),
         'vehicle': sub_res,
-        'ticket_payment': trans_res
+        'ticket_payment': trans_res,
+        'receipt_operator': rec_res.get('operator') or {'parking_name': lot_name},
+        'receipts': rec_res.get('receipts') or [],
+        'receipts_meta': {
+            'success': bool(rec_res.get('success')),
+            'needs_war_update': bool(rec_res.get('needs_war_update')),
+            'ej_dir_exists': bool(rec_res.get('ej_dir_exists')),
+            'date_filter': rec_res.get('date_filter') or date_filter,
+            'count': len(rec_res.get('receipts') or []),
+            'message': rec_res.get('message') or ''
+        }
     })
+
+@parking_control_bp.route('/api/parking-control/receipts', methods=['GET', 'POST'])
+def api_control_search_receipts():
+    """חיפוש ייעודי של העתקי קבלות בשרת החניון לפי מספר רכב/CEPAN ותאריך (היום / אתמול / תאריך מסוים)."""
+    user = _get_authenticated_control_user()
+    if not user:
+        return jsonify({'success': False, 'message': 'לא מחובר'}), 401
+
+    data = (request.get_json(silent=True) or {}) if request.method == 'POST' else request.args
+    proj = str(data.get('project_number') or user.get('active_project_number') or user.get('project_number') or '')
+    plate_raw = str(data.get('plate') or data.get('license_plate') or '').strip()
+    cepan_raw = str(data.get('cepan') or data.get('epan') or '').strip()
+    date_str = str(data.get('date') or '').strip()
+    days = data.get('days') or 30
+    limit = data.get('limit') or 15
+
+    clean_plate = re.sub(r'[^0-9A-Za-zמ]', '', plate_raw).upper()
+    clean_cepan = re.sub(r'[^0-9A-Za-z?]', '', cepan_raw)
+    if not clean_plate and not clean_cepan:
+        return jsonify({'success': False, 'message': 'נא להזין מספר רכב או CEPAN לחיפוש קבלה'}), 400
+
+    conn = _get_parking_conn(proj)
+    if not conn or not conn.get('ip_address'):
+        return jsonify({'success': False, 'message': 'אין חיבור לבקר החניון'}), 404
+
+    ip = conn['ip_address']
+    port = conn.get('port', 8443)
+    lot_name = conn.get('parking_name') or ''
+
+    rec_res = fetch_vehicle_receipts(ip, port, clean_plate, clean_cepan, days, limit, lot_name, date_str)
+
+    # Fallback: obtain CEPAN from TicketClassificationWebService if none found by plate
+    if rec_res.get("success") and not rec_res.get("receipts") and clean_plate and not clean_cepan:
+        trans_res = get_transient_ticket_info(ip, port, clean_plate, True)
+        ep = (trans_res or {}).get("epan") or ""
+        if ep:
+            rec_retry = fetch_vehicle_receipts(ip, port, clean_plate, ep, days, limit, lot_name, date_str)
+            if rec_retry.get("success") and rec_retry.get("receipts"):
+                rec_res = rec_retry
+
+    return jsonify({
+        'success': bool(rec_res.get('success')),
+        'needs_war_update': bool(rec_res.get('needs_war_update')),
+        'plate': clean_plate,
+        'formatted_plate': format_il_plate_str(clean_plate),
+        'date_filter': rec_res.get('date_filter') or date_str,
+        'operator': rec_res.get('operator') or {'parking_name': lot_name},
+        'receipts': rec_res.get('receipts') or [],
+        'count': len(rec_res.get('receipts') or []),
+        'message': rec_res.get('message') or ''
+    })
+
+@parking_control_bp.route('/api/parking-control/send-receipt', methods=['POST'])
+def api_control_send_receipt():
+    """
+    מפיק קישור להעתק קבלה מעוצב ושולח ללקוח בוואטסאפ (GreenAPI) או מחזיר טקסט + קישור לשיתוף מהמכשיר.
+    """
+    user = _get_authenticated_control_user()
+    if not user:
+        return jsonify({'success': False, 'message': 'לא מחובר'}), 401
+
+    data = request.get_json(silent=True) or {}
+    proj = str(data.get('project_number') or user.get('active_project_number') or user.get('project_number') or '')
+    phone = str(data.get('phone') or data.get('phone_number') or '').strip()
+    share_only = bool(data.get('share_only'))
+    receipt = data.get('receipt') or {}
+    operator = data.get('operator') or {}
+    plate = re.sub(r'[^0-9A-Za-z]', '', str(data.get('plate') or receipt.get('plate') or '')).upper()
+
+    if not receipt:
+        return jsonify({'success': False, 'message': 'חסרים פרטי קבלה לשליחה'}), 400
+
+    conn = _get_parking_conn(proj) or {}
+    lot_name = operator.get('parking_name') or conn.get('parking_name') or ''
+    if lot_name and not operator.get('parking_name'):
+        operator = dict(operator)
+        operator['parking_name'] = lot_name
+
+    created_by = user.get('username') or user.get('phone_number') or 'מפעיל'
+    token = save_receipt_copy_snapshot(proj, lot_name, plate, receipt, operator, created_by=created_by, sent_to_phone=phone)
+
+    base_url = request.host_url.rstrip('/')
+    public_url = f"{base_url}/parking-control/receipt-copy/{token}" if token else ""
+    fmt_plate = format_il_plate_str(plate)
+    wa_text = build_receipt_whatsapp_text(receipt, operator, formatted_plate=fmt_plate, public_url=public_url)
+
+    sent_wa = False
+    wa_msg = ""
+    if phone and not share_only:
+        clean_p = clean_il_phone(phone)
+        if not clean_p or len(clean_p) < 11:
+            return jsonify({'success': False, 'message': 'מספר טלפון לא תקין לשליחה'}), 400
+        sent_wa, wa_detail = send_whatsapp_message(clean_p, wa_text)
+        wa_msg = f"העתק הקבלה נשלח בהצלחה ב-WhatsApp אל {display_il_phone(clean_p)}" if sent_wa else f"לא ניתן היה לשלוח דרך שרת WhatsApp ({wa_detail})"
+
+    record_local_audit_event(
+        proj, lot_name, user,
+        action_type='send_receipt_copy',
+        plate=plate,
+        reason=f"הפקת/שליחת העתק קבלה #{receipt.get('invoice_number', '')}" + (f" אל {phone}" if phone else ""),
+        sb_cmd_ok=True,
+        sb_audit_ok=False,
+        details={'invoice_number': receipt.get('invoice_number'), 'phone': phone, 'sent_whatsapp': sent_wa, 'token': token}
+    )
+
+    return jsonify({
+        'success': True if (share_only or sent_wa) else False,
+        'sent_whatsapp': sent_wa,
+        'message': wa_msg if (phone and not share_only) else 'העתק הקבלה מוכן לשיתוף',
+        'receipt_url': public_url,
+        'share_text': wa_text,
+        'token': token
+    })
+
+@parking_control_bp.route('/parking-control/receipt-copy/<token>', methods=['GET'])
+def view_public_receipt_copy(token):
+    """דף העתק קבלה מעוצב ומוכן להדפסה / PDF עבור הלקוח."""
+    safe_tok = re.sub(r'[^0-9A-Za-z_-]', '', str(token or ''))
+    if not safe_tok:
+        return Response("קישור לא תקין", status=400, mimetype='text/plain; charset=utf-8')
+
+    row_json = None
+    try:
+        with _db_lock:
+            conn = sqlite3.connect(SQLITE_CONTROL_PATH)
+            cur = conn.cursor()
+            cur.execute("SELECT payload_json FROM control_receipt_copies WHERE token = ?", (safe_tok,))
+            row = cur.fetchone()
+            conn.close()
+            if row:
+                row_json = row[0]
+    except Exception:
+        row_json = None
+
+    if not row_json:
+        return Response("העתק הקבלה לא נמצא או שפג תוקפו.", status=404, mimetype='text/plain; charset=utf-8')
+
+    try:
+        payload = json.loads(row_json)
+    except Exception:
+        return Response("שגיאה בטעינת נתוני הקבלה.", status=500, mimetype='text/plain; charset=utf-8')
+
+    return Response(render_printable_receipt_html(payload), status=200, mimetype='text/html; charset=utf-8')
