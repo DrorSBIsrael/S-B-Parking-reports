@@ -1704,8 +1704,9 @@
         /* TAB 4: PATROL VEHICLE SEARCH & RECEIPT COPY */
         let _patrolLastSearchData = null;
         let _patrolSelectedReceiptIdx = 0;
-        let _patrolReceiptDateMode = 'today'; // 'today' | 'yesterday' | 'custom'
+        let _patrolReceiptDateMode = 'recent2'; // 'recent2' | 'today' | 'yesterday' | 'custom'
         let _patrolReceiptCustomDate = '';
+        let _patrolShowDatePicker = false;
 
         function renderPatrolReceiptsBox() {
             const rBox = document.getElementById('patrolReceiptBox');
@@ -1720,27 +1721,35 @@
             let html = `<div style="background:var(--bg-card);border:1px solid var(--border);border-radius:16px;padding:18px;">`;
             html += `<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px;">
                 <h3 style="font-size:17px;font-weight:800;margin:0;">🧾 העתק קבלה ${receipts.length ? '(' + receipts.length + ')' : ''}</h3>
+                ${receipts.length ? `<button class="icon-btn" style="font-size:12.5px;padding:6px 12px;" onclick="_patrolShowDatePicker=!_patrolShowDatePicker;renderPatrolReceiptsBox();">${_patrolShowDatePicker ? '✕ סגור תאריכים' : '📅 תאריך אחר'}</button>` : ''}
             </div>`;
 
-            // Date selector: היום / אתמול / תאריך
-            html += `<div style="display:flex;gap:8px;margin-bottom:10px;">
-                <button class="receipt-chip ${_patrolReceiptDateMode==='today'?'active':''}" style="flex:1;padding:8px;" onclick="selectPatrolReceiptDateMode('today')">היום</button>
-                <button class="receipt-chip ${_patrolReceiptDateMode==='yesterday'?'active':''}" style="flex:1;padding:8px;" onclick="selectPatrolReceiptDateMode('yesterday')">אתמול</button>
-                <button class="receipt-chip ${_patrolReceiptDateMode==='custom'?'active':''}" style="flex:1;padding:8px;" onclick="selectPatrolReceiptDateMode('custom')">📅 תאריך</button>
-            </div>`;
-            if (_patrolReceiptDateMode === 'custom') {
+            // Show date selector automatically when no receipts in last 2 days, or when user clicked 'תאריך אחר'
+            if ((!receipts.length || _patrolShowDatePicker) && !meta.needs_war_update) {
+                if (!receipts.length) {
+                    const msg = _patrolReceiptDateMode === 'recent2'
+                        ? 'לא נמצאו קבלות ביומיים האחרונים — ניתן לבחור תאריך אחר לחיפוש:'
+                        : (_patrolReceiptDateMode === 'today' ? 'לא נמצאו קבלות להיום — בחר תאריך אחר:'
+                        : (_patrolReceiptDateMode === 'yesterday' ? 'לא נמצאו קבלות לאתמול — בחר תאריך אחר:'
+                        : `לא נמצאו קבלות בתאריך ${_patrolReceiptCustomDate || 'שנבחר'} — נסה תאריך אחר:`));
+                    html += `<div style="color:var(--text-muted);font-size:13.5px;margin-bottom:10px;">${msg}</div>`;
+                }
                 html += `<div style="display:flex;gap:8px;margin-bottom:10px;">
-                    <input type="date" id="patrolReceiptCustomDateInput" class="input-box" style="flex:1;margin-bottom:0;text-align:center;font-weight:700;" value="${_patrolReceiptCustomDate}" onchange="_patrolReceiptCustomDate=this.value">
-                    <button class="btn-main" style="width:auto;padding:0 18px;" onclick="refreshPatrolReceiptsByDate('custom', document.getElementById('patrolReceiptCustomDateInput').value)">מצא</button>
+                    <button class="receipt-chip ${_patrolReceiptDateMode==='today'?'active':''}" style="flex:1;padding:8px;" onclick="selectPatrolReceiptDateMode('today')">היום</button>
+                    <button class="receipt-chip ${_patrolReceiptDateMode==='yesterday'?'active':''}" style="flex:1;padding:8px;" onclick="selectPatrolReceiptDateMode('yesterday')">אתמול</button>
+                    <button class="receipt-chip ${_patrolReceiptDateMode==='custom'?'active':''}" style="flex:1;padding:8px;" onclick="selectPatrolReceiptDateMode('custom')">📅 בחר תאריך</button>
                 </div>`;
+                if (_patrolReceiptDateMode === 'custom' || (!receipts.length && _patrolReceiptDateMode === 'recent2')) {
+                    html += `<div style="display:flex;gap:8px;margin-bottom:10px;">
+                        <input type="date" id="patrolReceiptCustomDateInput" class="input-box" style="flex:1;margin-bottom:0;text-align:center;font-weight:700;" value="${_patrolReceiptCustomDate}" onchange="_patrolReceiptCustomDate=this.value;_patrolReceiptDateMode='custom'">
+                        <button class="btn-main" style="width:auto;padding:0 18px;" onclick="refreshPatrolReceiptsByDate('custom', document.getElementById('patrolReceiptCustomDateInput').value)">מצא</button>
+                    </div>`;
+                }
             }
 
             if (meta.needs_war_update) {
                 html += `<div style="background:rgba(245,158,11,0.14);border:1px solid #f59e0b;color:#fbbf24;padding:10px 12px;border-radius:10px;font-size:13px;font-weight:700;">⚠️ ${meta.message || 'יש לעדכן את vehicle-api.war בשרת החניון לצורך הפקת העתק קבלה.'}</div>`;
-            } else if (!receipts.length) {
-                const lbl = _patrolReceiptDateMode === 'today' ? 'היום' : (_patrolReceiptDateMode === 'yesterday' ? 'אתמול' : (_patrolReceiptCustomDate ? 'בתאריך ' + _patrolReceiptCustomDate : 'בתאריך שנבחר'));
-                html += `<div style="color:var(--text-muted);font-size:13.5px;text-align:center;padding:10px 0;">לא נמצאו קבלות ששולמו עבור רכב זה ${lbl}.</div>`;
-            } else {
+            } else if (receipts.length) {
                 if (receipts.length > 1) {
                     html += `<div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;">` +
                         receipts.map((rc, i) => {
@@ -1789,8 +1798,12 @@
                                 <input type="tel" id="patrolReceiptPhone" class="input-box" style="flex:1;margin-bottom:0;text-align:center;font-weight:700;" placeholder="נייד לקוח (050-0000000)">
                                 <button class="btn-main" style="width:auto;padding:0 16px;background:#16a34a;" onclick="sendPatrolReceipt('whatsapp')">📲 שלח WhatsApp</button>
                             </div>
+                            <div style="display:flex;gap:8px;margin-bottom:8px;">
+                                <button class="icon-btn" style="flex:1;padding:9px;" onclick="sendPatrolReceipt('email')">📧 מייל</button>
+                                <button class="icon-btn" style="flex:1;padding:9px;" onclick="sendPatrolReceipt('sms')">💬 הודעת SMS</button>
+                            </div>
                             <div style="display:flex;gap:8px;">
-                                <button class="icon-btn" style="flex:1;padding:9px;" onclick="sendPatrolReceipt('open')">🖨️ פתח להדפסה / PDF</button>
+                                <button class="icon-btn" style="flex:1.3;padding:9px;border-color:#0ea5e9;color:#38bdf8;" onclick="sendPatrolReceipt('open')">💾 שמור קובץ / PDF</button>
                                 <button class="icon-btn" style="flex:1;padding:9px;" onclick="sendPatrolReceipt('copy')">📋 העתק טקסט</button>
                             </div>
                             <div id="patrolReceiptFeedback" style="margin-top:8px;font-size:13px;font-weight:700;"></div>
@@ -1865,7 +1878,15 @@
                 const d = await r.json();
                 if (mode === 'open') {
                     if (d.receipt_url) window.open(d.receipt_url, '_blank');
-                    if (fb) { fb.style.color = '#34d399'; fb.textContent = 'נפתח דף העתק קבלה להדפסה / PDF.'; }
+                    if (fb) { fb.style.color = '#34d399'; fb.textContent = 'נפתח דף העתק קבלה להדפסה / שמירת קובץ PDF.'; }
+                } else if (mode === 'email') {
+                    const subj = `העתק קבלה - ${op.parking_name || 'חניון'}${active.invoice_number ? ' (#' + active.invoice_number + ')' : ''}`;
+                    window.location.href = `mailto:?subject=${encodeURIComponent(subj)}&body=${encodeURIComponent(d.share_text || '')}`;
+                    if (fb) { fb.style.color = '#34d399'; fb.textContent = 'נפתחה תוכנת המייל עם העתק הקבלה.'; }
+                } else if (mode === 'sms') {
+                    const cleanP = phone.replace(/\D/g, '');
+                    window.location.href = `sms:${cleanP}?body=${encodeURIComponent(d.share_text || '')}`;
+                    if (fb) { fb.style.color = '#34d399'; fb.textContent = 'נפתחה אפליקציית ההודעות (SMS).'; }
                 } else if (mode === 'copy') {
                     if (d.share_text && navigator.clipboard) await navigator.clipboard.writeText(d.share_text);
                     if (fb) { fb.style.color = '#34d399'; fb.textContent = 'העתק הקבלה הועתק ללוח!'; }
@@ -1873,6 +1894,11 @@
                     if (fb) {
                         fb.style.color = d.sent_whatsapp ? '#34d399' : '#fbbf24';
                         fb.textContent = d.message || (d.sent_whatsapp ? 'העתק הקבלה נשלח ב-WhatsApp!' : 'שליחה נכשלה');
+                    }
+                    if (!d.sent_whatsapp && d.share_text) {
+                        const cleanP = phone.replace(/\D/g, '');
+                        const intlP = cleanP.startsWith('0') ? '972' + cleanP.slice(1) : cleanP;
+                        window.open(`https://wa.me/${intlP}?text=${encodeURIComponent(d.share_text)}`, '_blank');
                     }
                 }
             } catch (e) {
@@ -1888,13 +1914,12 @@
             if (rBox) rBox.innerHTML = '';
             box.innerHTML = `<div style="text-align:center;padding:20px;">⏳ בודק רכב במערכת המנויים, כרטיסי החניה והעתקי קבלות...</div>`;
             try {
-                const activeDateParam = _patrolReceiptDateMode === 'custom' && _patrolReceiptCustomDate
-                    ? _patrolReceiptCustomDate
-                    : (_patrolReceiptDateMode === 'yesterday' ? 'yesterday' : 'today');
+                _patrolReceiptDateMode = 'recent2';
+                _patrolShowDatePicker = false;
                 const r = await fetch('/api/parking-control/search-vehicle', {
                     method: 'POST',
                     headers: getHeaders(),
-                    body: JSON.stringify({ plate, date: activeDateParam })
+                    body: JSON.stringify({ plate, days: 2 })
                 });
                 const d = await r.json();
                 if (!d.success) {
