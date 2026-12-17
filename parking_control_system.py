@@ -5047,6 +5047,11 @@ def fetch_vehicle_receipts(ip, port, clean_plate="", cepan="", days=30, limit=10
 
     enriched = []
     for r in (payload.get("receipts") or []):
+        try:
+            if float(r.get("total_amount") or 0) <= 0:
+                continue
+        except Exception:
+            continue
         rec = dict(r)
         rec_plate = rec.get("plate") or clean_plate
         rec["plate"] = rec_plate
@@ -5445,6 +5450,11 @@ def api_control_send_receipt():
 
     if not receipt:
         return jsonify({'success': False, 'message': 'חסרים פרטי קבלה לשליחה'}), 400
+    try:
+        if float(receipt.get('total_amount') or 0) <= 0:
+            return jsonify({'success': False, 'message': 'לא ניתן להפיק העתק קבלה על סכום 0 ש"ח'}), 400
+    except Exception:
+        return jsonify({'success': False, 'message': 'סכום קבלה לא תקין'}), 400
 
     conn = _get_parking_conn(proj) or {}
     lot_name = operator.get('parking_name') or conn.get('parking_name') or ''
