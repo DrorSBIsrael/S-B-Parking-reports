@@ -5291,6 +5291,7 @@ def render_printable_receipt_html(payload):
   </div>
   <div class="actions">
     <button class="btn" onclick="window.print()">🖨️ הדפסה / שמירה כ-PDF</button>
+    <a class="btn" style="background:#0f766e;text-decoration:none;text-align:center;" href="?download=1">💾 שמור קובץ</a>
   </div>
 </body>
 </html>"""
@@ -5323,13 +5324,17 @@ def api_control_search_vehicle():
     ip = conn['ip_address']
     port = conn.get('port', 8443)
     lot_name = conn.get('parking_name') or ''
-    date_filter = str(data.get('date') or data.get('receipt_date') or 'today').strip()
+    date_filter = str(data.get('date') or data.get('receipt_date') or '').strip()
+    try:
+        days_back = max(1, min(365, int(data.get('days') or 2)))
+    except Exception:
+        days_back = 2
 
-    # Check Subscriber, Transient Ticket, and Receipts (default today) in parallel for maximum speed!
+    # Check Subscriber, Transient Ticket, and Receipts (default last 2 days: today + yesterday) in parallel!
     with ThreadPoolExecutor(max_workers=3) as ex:
         f_sub = ex.submit(inspect_vehicle_by_plate, ip, port, clean_plate, "entry", False)
         f_trans = ex.submit(get_transient_ticket_info, ip, port, clean_plate, True)
-        f_rec = ex.submit(fetch_vehicle_receipts, ip, port, clean_plate, "", 30, 10, lot_name, date_filter)
+        f_rec = ex.submit(fetch_vehicle_receipts, ip, port, clean_plate, "", days_back, 10, lot_name, date_filter)
         sub_res = f_sub.result()
         trans_res = f_trans.result()
         rec_res = f_rec.result()
@@ -5338,7 +5343,7 @@ def api_control_search_vehicle():
     if rec_res.get("success") and not rec_res.get("receipts"):
         ep = (trans_res or {}).get("epan") or (trans_res or {}).get("ticket_id") or ""
         if ep:
-            rec_retry = fetch_vehicle_receipts(ip, port, clean_plate, ep, 30, 10, lot_name, date_filter)
+            rec_retry = fetch_vehicle_receipts(ip, port, clean_plate, ep, days_back, 10, lot_name, date_filter)
             if rec_retry.get("success") and rec_retry.get("receipts"):
                 rec_res = rec_retry
 
@@ -5511,4 +5516,9 @@ def view_public_receipt_copy(token):
     except Exception:
         return Response("שגיאה בטעינת נתוני הקבלה.", status=500, mimetype='text/plain; charset=utf-8')
 
-    return Response(render_printable_receipt_html(payload), status=200, mimetype='text/html; charset=utf-8')
+    html_out = render_printable_receipt_html(payload)
+    resp = Response(html_out, status=200, mimetype='text/html; charset=utf-8')
+    if request.args.get('download') == '1':
+        inv_safe = re.sub(r'[^0-9A-Za-z_-]', '_', str((payload.get('receipt') or {}).get('invoice_number') or safe_tok))
+        resp.headers['Content-Disposition'] = f'attachment; filename="receipt_copy_{inv_safe}.html"'
+    return resp
