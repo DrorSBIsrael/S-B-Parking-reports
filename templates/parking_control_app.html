@@ -719,19 +719,55 @@
             </div>
         </section>
 
-        <!-- TAB 4: PATROL & PAYMENT VEHICLE SEARCH -->
+        <!-- TAB 4: PATROL, PAYMENT & RECEIPT COPY VEHICLE SEARCH -->
         <section id="tabSection_search" style="display: none;">
+            <style>
+                .il-plate-input-wrap { display: flex; flex: 1; direction: ltr; align-items: stretch; height: 52px; background: #facc15; border: 2px solid #0f172a; border-radius: 10px; overflow: hidden; }
+                .il-plate-strip { width: 34px; background: #1d4ed8; color: #fff; display: flex; flex-direction: column; align-items: center; justify-content: center; font-weight: 900; font-size: 11px; line-height: 1.1; flex-shrink: 0; }
+                .il-plate-strip small { font-size: 8px; color: #dbeafe; font-weight: 700; }
+                .il-plate-field { position: relative; flex: 1; display: flex; align-items: center; justify-content: center; }
+                .il-plate-ghost { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 6px; pointer-events: none; transition: opacity 0.12s; }
+                .il-plate-ghost-grp { display: flex; gap: 3px; }
+                .il-plate-ghost-slot { width: 15px; height: 24px; border-radius: 4px; background: rgba(15, 23, 42, 0.14); border: 1px solid rgba(15, 23, 42, 0.22); }
+                .il-plate-ghost-dash { color: rgba(15, 23, 42, 0.35); font-size: 18px; font-weight: 900; }
+                .il-plate-input { width: 100%; height: 100%; border: none; outline: none; background: transparent; color: #0f172a; font-size: 22px; font-weight: 900; font-family: monospace; text-align: center; letter-spacing: 2.5px; }
+                .receipt-paper-card { background: #fff; color: #0f172a; border-radius: 14px; overflow: hidden; border: 1px solid #cbd5e1; margin-top: 10px; }
+                .receipt-paper-hdr { background: #0f172a; color: #fff; padding: 14px; text-align: center; }
+                .receipt-copy-pill { display: inline-block; background: #f59e0b; color: #0f172a; font-size: 12px; font-weight: 900; padding: 3px 12px; border-radius: 999px; margin-bottom: 6px; }
+                .receipt-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 5px 0; font-size: 14px; }
+                .receipt-row span { color: #475569; }
+                .receipt-row strong { color: #0f172a; text-align: left; }
+                .receipt-totals { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 10px 12px; margin-top: 10px; }
+                .receipt-grand { border-top: 2px solid #0f172a; margin-top: 6px; padding-top: 8px; font-size: 17px; }
+                .receipt-chip { background: #0f172a; color: #cbd5e1; border: 1px solid #334155; border-radius: 999px; padding: 6px 12px; font-size: 12.5px; font-weight: 700; cursor: pointer; }
+                .receipt-chip.active { background: rgba(56,189,248,0.2); border-color: #38bdf8; color: #38bdf8; }
+            </style>
             <div style="max-width: 600px; margin: 0 auto;">
                 <div style="background: var(--bg-card); border: 1px solid var(--border); border-radius: 16px; padding: 20px; margin-bottom: 16px;">
-                    <h2 style="font-size: 19px; font-weight: 800; margin-bottom: 6px;">🔍 חיפוש רכב בחניון (מנוי / מזדמן ותחשיב תשלום)</h2>
-                    <p style="font-size: 13px; color: var(--text-muted); margin-bottom: 14px;">הקלד מספר רישוי לבדיקה מיידית האם הרכב מנוי או מזדמן, מתי נכנס וכמה עליו לשלם כעת.</p>
-                    <div style="display: flex; gap: 10px;">
-                        <input type="tel" id="patrolPlateInput" class="input-box" style="margin-bottom: 0; font-size: 22px; font-weight: 900; font-family: monospace; text-align: center; letter-spacing: 2px;" placeholder="12-345-67" onkeydown="if(event.key==='Enter') runPatrolVehicleSearch()">
-                        <button class="btn-main" style="width: auto; padding: 0 24px;" onclick="runPatrolVehicleSearch()">חפש</button>
+                    <h2 style="font-size: 19px; font-weight: 800; margin-bottom: 6px;">🔍 חיפוש רכב (סייר / מנוי, מזדמן והעתק קבלה)</h2>
+                    <p style="font-size: 13px; color: var(--text-muted); margin-bottom: 14px;">הקלד מספר רכב לבירור מנוי או מזדמן ולהפקת העתק קבלה לשליחה ללקוח.</p>
+                    <div style="display: flex; gap: 10px; align-items: center;">
+                        <div class="il-plate-input-wrap">
+                            <div class="il-plate-strip"><span>IL</span><small>ישראל</small></div>
+                            <div class="il-plate-field">
+                                <div id="patrolPlateGhost" class="il-plate-ghost">
+                                    <div class="il-plate-ghost-grp"><div class="il-plate-ghost-slot"></div><div class="il-plate-ghost-slot"></div><div class="il-plate-ghost-slot"></div></div>
+                                    <span class="il-plate-ghost-dash">-</span>
+                                    <div class="il-plate-ghost-grp"><div class="il-plate-ghost-slot"></div><div class="il-plate-ghost-slot"></div></div>
+                                    <span class="il-plate-ghost-dash">-</span>
+                                    <div class="il-plate-ghost-grp"><div class="il-plate-ghost-slot"></div><div class="il-plate-ghost-slot"></div><div class="il-plate-ghost-slot"></div></div>
+                                </div>
+                                <input type="tel" id="patrolPlateInput" class="il-plate-input" maxlength="8" inputmode="numeric"
+                                    oninput="this.value=this.value.replace(/\D/g,'').slice(0,8); document.getElementById('patrolPlateGhost').style.opacity = this.value ? '0' : '1';"
+                                    onkeydown="if(event.key==='Enter') runPatrolVehicleSearch()">
+                            </div>
+                        </div>
+                        <button class="btn-main" style="width: auto; padding: 0 26px; height: 52px;" onclick="runPatrolVehicleSearch()">מצא</button>
                     </div>
                 </div>
 
                 <div id="patrolSearchResultBox"></div>
+                <div id="patrolReceiptBox" style="margin-top: 14px;"></div>
             </div>
         </section>
 
@@ -1665,23 +1701,208 @@
             } catch (e) {}
         }
 
-        /* TAB 4: PATROL VEHICLE SEARCH */
+        /* TAB 4: PATROL VEHICLE SEARCH & RECEIPT COPY */
+        let _patrolLastSearchData = null;
+        let _patrolSelectedReceiptIdx = 0;
+        let _patrolReceiptDateMode = 'today'; // 'today' | 'yesterday' | 'custom'
+        let _patrolReceiptCustomDate = '';
+
+        function renderPatrolReceiptsBox() {
+            const rBox = document.getElementById('patrolReceiptBox');
+            if (!rBox) return;
+            const d = _patrolLastSearchData;
+            if (!d) { rBox.innerHTML = ''; return; }
+            const receipts = Array.isArray(d.receipts) ? d.receipts : [];
+            const op = d.receipt_operator || {};
+            const meta = d.receipts_meta || {};
+            const active = receipts[_patrolSelectedReceiptIdx] || receipts[0] || null;
+
+            let html = `<div style="background:var(--bg-card);border:1px solid var(--border);border-radius:16px;padding:18px;">`;
+            html += `<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px;">
+                <h3 style="font-size:17px;font-weight:800;margin:0;">🧾 העתק קבלה ${receipts.length ? '(' + receipts.length + ')' : ''}</h3>
+            </div>`;
+
+            // Date selector: היום / אתמול / תאריך
+            html += `<div style="display:flex;gap:8px;margin-bottom:10px;">
+                <button class="receipt-chip ${_patrolReceiptDateMode==='today'?'active':''}" style="flex:1;padding:8px;" onclick="selectPatrolReceiptDateMode('today')">היום</button>
+                <button class="receipt-chip ${_patrolReceiptDateMode==='yesterday'?'active':''}" style="flex:1;padding:8px;" onclick="selectPatrolReceiptDateMode('yesterday')">אתמול</button>
+                <button class="receipt-chip ${_patrolReceiptDateMode==='custom'?'active':''}" style="flex:1;padding:8px;" onclick="selectPatrolReceiptDateMode('custom')">📅 תאריך</button>
+            </div>`;
+            if (_patrolReceiptDateMode === 'custom') {
+                html += `<div style="display:flex;gap:8px;margin-bottom:10px;">
+                    <input type="date" id="patrolReceiptCustomDateInput" class="input-box" style="flex:1;margin-bottom:0;text-align:center;font-weight:700;" value="${_patrolReceiptCustomDate}" onchange="_patrolReceiptCustomDate=this.value">
+                    <button class="btn-main" style="width:auto;padding:0 18px;" onclick="refreshPatrolReceiptsByDate('custom', document.getElementById('patrolReceiptCustomDateInput').value)">מצא</button>
+                </div>`;
+            }
+
+            if (meta.needs_war_update) {
+                html += `<div style="background:rgba(245,158,11,0.14);border:1px solid #f59e0b;color:#fbbf24;padding:10px 12px;border-radius:10px;font-size:13px;font-weight:700;">⚠️ ${meta.message || 'יש לעדכן את vehicle-api.war בשרת החניון לצורך הפקת העתק קבלה.'}</div>`;
+            } else if (!receipts.length) {
+                const lbl = _patrolReceiptDateMode === 'today' ? 'היום' : (_patrolReceiptDateMode === 'yesterday' ? 'אתמול' : (_patrolReceiptCustomDate ? 'בתאריך ' + _patrolReceiptCustomDate : 'בתאריך שנבחר'));
+                html += `<div style="color:var(--text-muted);font-size:13.5px;text-align:center;padding:10px 0;">לא נמצאו קבלות ששולמו עבור רכב זה ${lbl}.</div>`;
+            } else {
+                if (receipts.length > 1) {
+                    html += `<div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;">` +
+                        receipts.map((rc, i) => {
+                            const dtShort = (rc.payment_time_il || rc.payment_time || '').split(' ')[0];
+                            return `<button class="receipt-chip ${i === _patrolSelectedReceiptIdx ? 'active' : ''}" onclick="_patrolSelectedReceiptIdx=${i};renderPatrolReceiptsBox();">${dtShort || ('קבלה ' + (i+1))} • ₪${Number(rc.total_amount || 0).toFixed(2)}</button>`;
+                        }).join('') + `</div>`;
+                }
+                if (active) {
+                    const vatRate = Number(active.vat_rate ?? 18);
+                    const vatRateLbl = Number.isInteger(vatRate) ? String(vatRate) : vatRate.toFixed(2);
+                    html += `
+                        <div class="receipt-paper-card">
+                            <div class="receipt-paper-hdr">
+                                <div class="receipt-copy-pill">העתק קבלה • נאמן למקור</div>
+                                ${op.operator_name ? `<div style="font-size:18px;font-weight:900;">${op.operator_name}</div>` : ''}
+                                <div style="font-size:14px;font-weight:700;color:#93c5fd;margin-top:2px;">${op.parking_name || 'חניון'}</div>
+                                ${op.company_id ? `<div style="font-size:12.5px;color:#cbd5e1;margin-top:2px;">ח.פ / ע.מ: ${op.company_id}</div>` : ''}
+                                ${op.phone ? `<div style="font-size:12.5px;color:#cbd5e1;">טלפון: ${op.phone}</div>` : ''}
+                            </div>
+                            <div style="padding:16px;">
+                                <div style="text-align:center;border-bottom:2px dashed #cbd5e1;padding-bottom:10px;margin-bottom:12px;">
+                                    <div style="font-size:16px;font-weight:900;">חשבונית מס - קבלה (העתק)</div>
+                                    <div style="font-size:14px;font-weight:800;color:#1d4ed8;margin-top:3px;">מספר חשבונית: ${active.invoice_number || '-'}</div>
+                                    <div style="margin-top:8px;"><span class="plate-tag" style="font-size:16px;padding:3px 12px;">${active.formatted_plate || d.formatted_plate}</span></div>
+                                </div>
+                                <div class="receipt-row"><span>פירוט שירות</span><strong>${active.article_name || 'חניה'}</strong></div>
+                                <div class="receipt-row"><span>שעת כניסה</span><strong>${active.entry_time_il || active.entry_time || '-'}</strong></div>
+                                <div class="receipt-row"><span>שעת יציאה</span><strong>${active.exit_time_il || active.exit_time || '-'}</strong></div>
+                                ${active.payment_time_il && active.payment_time_il !== active.exit_time_il ? `<div class="receipt-row"><span>שעת תשלום</span><strong>${active.payment_time_il}</strong></div>` : ''}
+                                ${active.duration_display ? `<div class="receipt-row"><span>משך שהייה</span><strong>${active.duration_display}</strong></div>` : ''}
+                                ${active.payment_device_label ? `<div class="receipt-row"><span>עמדת תשלום</span><strong>${active.payment_device_label}</strong></div>` : ''}
+                                <div class="receipt-row"><span>אמצעי תשלום</span><strong>${active.payment_method || 'תשלום חניה'}${active.card_last4 ? ' • ****' + active.card_last4 : ''}</strong></div>
+                                ${active.approval_code ? `<div class="receipt-row"><span>מספר אישור</span><strong>${active.approval_code}</strong></div>` : ''}
+                                <div class="receipt-totals">
+                                    <div class="receipt-row"><span>מחיר לפני מע"מ</span><strong>₪${Number(active.net_amount || 0).toFixed(2)}</strong></div>
+                                    <div class="receipt-row"><span>מע"מ (${vatRateLbl}%)</span><strong>₪${Number(active.vat_amount || 0).toFixed(2)}</strong></div>
+                                    <div class="receipt-row receipt-grand"><span>סה"כ מחיר כללי</span><strong style="font-size:20px;">₪${Number(active.total_amount || 0).toFixed(2)}</strong></div>
+                                </div>
+                                <div style="text-align:center;color:#b45309;font-weight:900;font-size:12px;margin-top:12px;letter-spacing:1px;">*** העתק קבלה ***</div>
+                            </div>
+                        </div>
+
+                        <div style="margin-top:12px;background:#0f172a;border:1px solid var(--border);border-radius:12px;padding:12px;">
+                            <div style="font-size:13px;font-weight:800;margin-bottom:8px;">📤 שליחת העתק קבלה ללקוח</div>
+                            <div style="display:flex;gap:8px;margin-bottom:8px;">
+                                <input type="tel" id="patrolReceiptPhone" class="input-box" style="flex:1;margin-bottom:0;text-align:center;font-weight:700;" placeholder="נייד לקוח (050-0000000)">
+                                <button class="btn-main" style="width:auto;padding:0 16px;background:#16a34a;" onclick="sendPatrolReceipt('whatsapp')">📲 שלח WhatsApp</button>
+                            </div>
+                            <div style="display:flex;gap:8px;">
+                                <button class="icon-btn" style="flex:1;padding:9px;" onclick="sendPatrolReceipt('open')">🖨️ פתח להדפסה / PDF</button>
+                                <button class="icon-btn" style="flex:1;padding:9px;" onclick="sendPatrolReceipt('copy')">📋 העתק טקסט</button>
+                            </div>
+                            <div id="patrolReceiptFeedback" style="margin-top:8px;font-size:13px;font-weight:700;"></div>
+                        </div>
+                    `;
+                }
+            }
+            html += `</div>`;
+            rBox.innerHTML = html;
+        }
+
+        function selectPatrolReceiptDateMode(mode) {
+            _patrolReceiptDateMode = mode;
+            if (mode === 'custom') {
+                renderPatrolReceiptsBox();
+            } else {
+                refreshPatrolReceiptsByDate(mode);
+            }
+        }
+
+        async function refreshPatrolReceiptsByDate(mode, customDate) {
+            if (!_patrolLastSearchData) return;
+            const plate = _patrolLastSearchData.plate || document.getElementById('patrolPlateInput').value.trim();
+            const cepan = (_patrolLastSearchData.ticket_payment && _patrolLastSearchData.ticket_payment.epan) || '';
+            let dateParam = 'today';
+            if (mode === 'yesterday') dateParam = 'yesterday';
+            else if (mode === 'custom') {
+                const cd = (customDate || _patrolReceiptCustomDate || '').trim();
+                if (!cd) { alert('נא לבחור תאריך'); return; }
+                _patrolReceiptCustomDate = cd;
+                dateParam = cd;
+            }
+            try {
+                const r = await fetch('/api/parking-control/receipts', {
+                    method: 'POST',
+                    headers: getHeaders(),
+                    body: JSON.stringify({ plate, cepan, date: dateParam, limit: 15 })
+                });
+                const d = await r.json();
+                _patrolLastSearchData.receipt_operator = d.operator || _patrolLastSearchData.receipt_operator;
+                _patrolLastSearchData.receipts = d.receipts || [];
+                _patrolLastSearchData.receipts_meta = { success: !!d.success, needs_war_update: !!d.needs_war_update, date_filter: d.date_filter || dateParam, count: (d.receipts || []).length, message: d.message || '' };
+                _patrolSelectedReceiptIdx = 0;
+                renderPatrolReceiptsBox();
+            } catch (e) {
+                alert('שגיאה בטעינת קבלות');
+            }
+        }
+
+        async function sendPatrolReceipt(mode) {
+            if (!_patrolLastSearchData) return;
+            const receipts = _patrolLastSearchData.receipts || [];
+            const active = receipts[_patrolSelectedReceiptIdx] || receipts[0];
+            if (!active) return;
+            const op = _patrolLastSearchData.receipt_operator || {};
+            const plate = active.plate || _patrolLastSearchData.plate;
+            const fb = document.getElementById('patrolReceiptFeedback');
+            const phoneEl = document.getElementById('patrolReceiptPhone');
+            const phone = phoneEl ? phoneEl.value.trim() : '';
+
+            if (mode === 'whatsapp' && phone.replace(/\D/g, '').length < 9) {
+                if (fb) { fb.style.color = '#fbbf24'; fb.textContent = 'נא להזין מספר נייד תקין של הלקוח.'; }
+                return;
+            }
+            if (fb) { fb.style.color = '#93c5fd'; fb.textContent = '⏳ מפיק העתק קבלה...'; }
+            try {
+                const r = await fetch('/api/parking-control/send-receipt', {
+                    method: 'POST',
+                    headers: getHeaders(),
+                    body: JSON.stringify({ phone: mode === 'whatsapp' ? phone : '', receipt: active, operator: op, plate, share_only: mode !== 'whatsapp' })
+                });
+                const d = await r.json();
+                if (mode === 'open') {
+                    if (d.receipt_url) window.open(d.receipt_url, '_blank');
+                    if (fb) { fb.style.color = '#34d399'; fb.textContent = 'נפתח דף העתק קבלה להדפסה / PDF.'; }
+                } else if (mode === 'copy') {
+                    if (d.share_text && navigator.clipboard) await navigator.clipboard.writeText(d.share_text);
+                    if (fb) { fb.style.color = '#34d399'; fb.textContent = 'העתק הקבלה הועתק ללוח!'; }
+                } else {
+                    if (fb) {
+                        fb.style.color = d.sent_whatsapp ? '#34d399' : '#fbbf24';
+                        fb.textContent = d.message || (d.sent_whatsapp ? 'העתק הקבלה נשלח ב-WhatsApp!' : 'שליחה נכשלה');
+                    }
+                }
+            } catch (e) {
+                if (fb) { fb.style.color = '#f87171'; fb.textContent = 'שגיאה בשליחת העתק הקבלה'; }
+            }
+        }
+
         async function runPatrolVehicleSearch() {
             const plate = document.getElementById('patrolPlateInput').value.trim();
             if (!plate) return;
             const box = document.getElementById('patrolSearchResultBox');
-            box.innerHTML = `<div style="text-align:center;padding:20px;">⏳ בודק רכב במערכת המנויים ובמנוע כרטיסי החניה...</div>`;
+            const rBox = document.getElementById('patrolReceiptBox');
+            if (rBox) rBox.innerHTML = '';
+            box.innerHTML = `<div style="text-align:center;padding:20px;">⏳ בודק רכב במערכת המנויים, כרטיסי החניה והעתקי קבלות...</div>`;
             try {
+                const activeDateParam = _patrolReceiptDateMode === 'custom' && _patrolReceiptCustomDate
+                    ? _patrolReceiptCustomDate
+                    : (_patrolReceiptDateMode === 'yesterday' ? 'yesterday' : 'today');
                 const r = await fetch('/api/parking-control/search-vehicle', {
                     method: 'POST',
                     headers: getHeaders(),
-                    body: JSON.stringify({ plate })
+                    body: JSON.stringify({ plate, date: activeDateParam })
                 });
                 const d = await r.json();
                 if (!d.success) {
                     box.innerHTML = `<div style="background:var(--bg-card);padding:16px;border-radius:12px;color:#f87171;">${d.message}</div>`;
                     return;
                 }
+                _patrolLastSearchData = d;
+                _patrolSelectedReceiptIdx = 0;
                 const v = d.vehicle || {};
                 const tp = d.ticket_payment || {};
 
@@ -1722,12 +1943,13 @@
                 } else if (!d.is_subscriber) {
                     html += `<div style="margin-top:10px;color:var(--text-muted);font-size:14.5px;">לא נמצא כרטיס כניסה פתוח עבור רכב זה בחניון.</div>`;
                     if (tp && tp.similar_plates && tp.similar_plates.length) {
-                        html += `<div style="margin-top:10px;font-size:13px;color:#fbbf24;">לוחיות דומות שנמצאו בחניון: ${tp.similar_plates.map(sp => `<button class="icon-btn" style="margin:2px;" onclick="document.getElementById('patrolPlateInput').value='${sp}';runPatrolVehicleSearch();">${sp}</button>`).join(' ')}</div>`;
+                        html += `<div style="margin-top:10px;font-size:13px;color:#fbbf24;">לוחיות דומות שנמצאו בחניון: ${tp.similar_plates.map(sp => `<button class="icon-btn" style="margin:2px;" onclick="document.getElementById('patrolPlateInput').value='${sp}';document.getElementById('patrolPlateGhost').style.opacity='0';runPatrolVehicleSearch();">${sp}</button>`).join(' ')}</div>`;
                     }
                 }
 
                 html += `</div>`;
                 box.innerHTML = html;
+                renderPatrolReceiptsBox();
             } catch (e) {
                 box.innerHTML = `<div style="color:#f87171;">שגיאה בחיפוש הרכב</div>`;
             }
