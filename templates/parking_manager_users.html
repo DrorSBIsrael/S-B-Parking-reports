@@ -1,0 +1,1226 @@
+<!DOCTYPE html>
+<html dir="rtl" lang="he">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ניהול משתמשים מערכת שיידט את בכמן - מנהל חניון</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: 'Segoe UI', Tahoma, Arial, sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh;
+            direction: rtl;
+            color: #2c3e50;
+        }
+
+        .container {
+            max-width: 1460px;
+            width: 96%;
+            margin: 0 auto;
+            padding: 20px 0 40px;
+        }
+
+        .header {
+            background: white;
+            padding: 18px 26px;
+            border-radius: 14px;
+            box-shadow: 0 4px 18px rgba(0, 0, 0, 0.1);
+            margin-bottom: 22px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 16px;
+            flex-wrap: wrap;
+        }
+
+        .header h1 {
+            color: #2c3e50;
+            font-size: 24px;
+            font-weight: 700;
+        }
+
+        .header-actions {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+
+        .logout-btn {
+            background: #dc3545;
+            color: white;
+            padding: 10px 18px;
+            border: none;
+            border-radius: 8px;
+            cursor: pointer;
+            font-size: 14px;
+            font-weight: 600;
+            transition: all 0.2s;
+        }
+
+        .logout-btn:hover {
+            background: #c82333;
+            transform: translateY(-1px);
+            box-shadow: 0 4px 10px rgba(220, 53, 69, 0.3);
+        }
+
+        .parking-info {
+            background: white;
+            padding: 18px 26px;
+            border-radius: 14px;
+            box-shadow: 0 4px 18px rgba(0, 0, 0, 0.1);
+            margin-bottom: 22px;
+        }
+
+        .parking-info h2 {
+            color: #34495e;
+            font-size: 19px;
+            margin-bottom: 14px;
+            text-align: center;
+        }
+
+        .parking-details {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+            gap: 14px;
+        }
+
+        .parking-detail {
+            background: #f8f9fc;
+            border: 1px solid #e9ecef;
+            border-radius: 10px;
+            padding: 12px 16px;
+            text-align: center;
+        }
+
+        .parking-detail .label {
+            font-size: 12px;
+            color: #6c757d;
+            margin-bottom: 4px;
+        }
+
+        .parking-detail .value {
+            font-size: 17px;
+            font-weight: 700;
+            color: #2c3e50;
+        }
+
+        .main-content {
+            display: flex;
+            flex-direction: column;
+            gap: 24px;
+        }
+
+        .create-user-section,
+        .users-list-section {
+            background: white;
+            padding: 24px 26px;
+            border-radius: 14px;
+            box-shadow: 0 4px 18px rgba(0, 0, 0, 0.1);
+            overflow: hidden;
+        }
+
+        .section-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 12px;
+            margin-bottom: 18px;
+            border-bottom: 2px solid #eef1f6;
+            padding-bottom: 12px;
+        }
+
+        .section-title {
+            color: #2c3e50;
+            font-size: 20px;
+            font-weight: 700;
+            margin: 0;
+        }
+
+        .users-count-pill {
+            background: #eef2ff;
+            color: #4f46e5;
+            font-size: 13px;
+            font-weight: 600;
+            padding: 5px 12px;
+            border-radius: 999px;
+        }
+
+        .form-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+            gap: 16px 20px;
+            margin-bottom: 18px;
+        }
+
+        .form-group {
+            margin-bottom: 14px;
+        }
+
+        .form-grid .form-group {
+            margin-bottom: 0;
+        }
+
+        .form-group label {
+            display: block;
+            margin-bottom: 6px;
+            font-weight: 600;
+            font-size: 14px;
+            color: #374151;
+        }
+
+        .form-group input,
+        .form-group select {
+            width: 100%;
+            padding: 10px 12px;
+            border: 1px solid #d1d5db;
+            border-radius: 8px;
+            font-size: 14px;
+            background: #fff;
+            transition: border-color 0.2s, box-shadow 0.2s;
+        }
+
+        .form-group input:focus,
+        .form-group select:focus {
+            outline: none;
+            border-color: #667eea;
+            box-shadow: 0 0 0 3px rgba(102, 126, 234, 0.15);
+        }
+
+        .form-hint {
+            display: block;
+            color: #6c757d;
+            font-size: 11.5px;
+            margin-top: 4px;
+            line-height: 1.4;
+        }
+
+        .btn {
+            padding: 10px 20px;
+            border: none;
+            border-radius: 8px;
+            cursor: pointer;
+            font-size: 14px;
+            font-weight: 600;
+            transition: all 0.2s;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 6px;
+            white-space: nowrap;
+        }
+
+        .btn-primary {
+            background: linear-gradient(135deg, #667eea 0%, #5a6fd8 100%);
+            color: white;
+            width: 100%;
+            padding: 12px 24px;
+            font-size: 15px;
+        }
+
+        .btn-primary:hover {
+            filter: brightness(0.95);
+            transform: translateY(-1px);
+            box-shadow: 0 4px 12px rgba(102, 126, 234, 0.35);
+        }
+
+        .btn-primary:disabled {
+            opacity: 0.65;
+            cursor: not-allowed;
+            transform: none;
+        }
+
+        .btn-sm {
+            padding: 6px 11px;
+            font-size: 12.5px;
+            border-radius: 6px;
+        }
+
+        .btn-edit {
+            background: #ffc107;
+            color: #212529;
+        }
+
+        .btn-edit:hover {
+            background: #e0a800;
+        }
+
+        .btn-delete {
+            background: #dc3545;
+            color: white;
+        }
+
+        .btn-delete:hover {
+            background: #bb2d3b;
+        }
+
+        .actions-cell {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            white-space: nowrap;
+        }
+
+        .table-toolbar {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            flex-wrap: wrap;
+            margin-bottom: 16px;
+        }
+
+        .search-box {
+            flex: 1;
+            min-width: 240px;
+            padding: 10px 14px;
+            border: 1px solid #d1d5db;
+            border-radius: 8px;
+            font-size: 14px;
+        }
+
+        .search-box:focus {
+            outline: none;
+            border-color: #667eea;
+            box-shadow: 0 0 0 3px rgba(102, 126, 234, 0.15);
+        }
+
+        .table-responsive {
+            width: 100%;
+            overflow-x: auto;
+            border: 1px solid #e5e7eb;
+            border-radius: 10px;
+            background: #fff;
+        }
+
+        .users-table {
+            width: 100%;
+            border-collapse: collapse;
+            min-width: 1050px;
+        }
+
+        .users-table th,
+        .users-table td {
+            padding: 11px 12px;
+            text-align: right;
+            border-bottom: 1px solid #eef1f6;
+            font-size: 13px;
+            vertical-align: middle;
+        }
+
+        .users-table th {
+            background: #f8f9fc;
+            font-weight: 700;
+            color: #374151;
+            white-space: nowrap;
+            border-bottom: 2px solid #e5e7eb;
+        }
+
+        .users-table tbody tr:hover {
+            background: #f8faff;
+        }
+
+        .users-table tbody tr:last-child td {
+            border-bottom: none;
+        }
+
+        .nowrap {
+            white-space: nowrap;
+        }
+
+        .email-cell {
+            direction: ltr;
+            text-align: right;
+            font-size: 12.5px;
+            color: #374151;
+            word-break: break-all;
+            max-width: 210px;
+        }
+
+        .phone-cell {
+            direction: ltr;
+            text-align: right;
+            white-space: nowrap;
+            font-variant-numeric: tabular-nums;
+        }
+
+        .status-badge {
+            display: inline-block;
+            padding: 4px 10px;
+            border-radius: 999px;
+            font-size: 12px;
+            font-weight: 600;
+            white-space: nowrap;
+        }
+
+        .status-temp {
+            background: #fff3cd;
+            color: #856404;
+        }
+
+        .status-active {
+            background: #d4edda;
+            color: #155724;
+        }
+
+        .group-badge {
+            display: inline-block;
+            padding: 3px 9px;
+            border-radius: 6px;
+            font-size: 12px;
+            font-weight: 600;
+            white-space: nowrap;
+        }
+
+        .group-badge-all {
+            background: #f1f5f9;
+            color: #475569;
+        }
+
+        .group-badge-restricted {
+            background: #e0e7ff;
+            color: #3730a3;
+        }
+
+        .perm-tags {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 4px;
+            max-width: 220px;
+        }
+
+        .perm-tag {
+            background: #f3f4f6;
+            color: #374151;
+            border: 1px solid #e5e7eb;
+            border-radius: 4px;
+            padding: 2px 6px;
+            font-size: 11px;
+            white-space: nowrap;
+        }
+
+        .alert {
+            padding: 13px 16px;
+            border-radius: 8px;
+            margin-bottom: 16px;
+            font-weight: 600;
+            font-size: 14px;
+        }
+
+        .alert-success {
+            background: #d4edda;
+            color: #155724;
+            border: 1px solid #c3e6cb;
+        }
+
+        .alert-danger {
+            background: #f8d7da;
+            color: #721c24;
+            border: 1px solid #f5c6cb;
+        }
+
+        .loading {
+            text-align: center;
+            padding: 28px;
+            color: #6c757d;
+            font-size: 15px;
+        }
+
+        .info-note {
+            background: #eff6ff;
+            border: 1px solid #bfdbfe;
+            padding: 12px 16px;
+            border-radius: 8px;
+            margin-bottom: 18px;
+            color: #1e40af;
+            font-size: 13.5px;
+        }
+
+        .permissions-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+            gap: 8px;
+            margin-top: 8px;
+        }
+
+        .permission-item {
+            display: flex;
+            align-items: center;
+            font-weight: normal;
+            font-size: 13px;
+            padding: 8px 10px;
+            border-radius: 6px;
+            background: #f8f9fa;
+            border: 1px solid #e9ecef;
+            cursor: pointer;
+            transition: background 0.15s;
+        }
+
+        .permission-item:hover {
+            background: #e9ecef;
+        }
+
+        .permission-item input[type="checkbox"] {
+            width: auto;
+            margin-left: 8px;
+            margin-right: 0;
+            cursor: pointer;
+        }
+
+        .permission-basic {
+            background: #e6f4ea !important;
+            border: 1px solid #b7dfc2;
+        }
+
+        .edit-modal {
+            display: none;
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: rgba(15, 23, 42, 0.55);
+            backdrop-filter: blur(2px);
+            z-index: 1000;
+            padding: 20px;
+        }
+
+        .edit-modal-content {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            background: white;
+            padding: 26px;
+            border-radius: 14px;
+            width: 94%;
+            max-width: 640px;
+            max-height: 88vh;
+            overflow-y: auto;
+            box-shadow: 0 12px 36px rgba(0, 0, 0, 0.22);
+        }
+
+        .edit-modal-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 18px;
+            border-bottom: 2px solid #eef1f6;
+            padding-bottom: 12px;
+        }
+
+        .edit-modal-header h2 {
+            font-size: 20px;
+            color: #2c3e50;
+        }
+
+        .close-modal {
+            background: #6c757d;
+            color: white;
+            border: none;
+            padding: 6px 12px;
+            border-radius: 6px;
+            cursor: pointer;
+            font-weight: 600;
+        }
+
+        .close-modal:hover {
+            background: #5a6268;
+        }
+
+        @media (max-width: 768px) {
+            .container {
+                width: 96%;
+                padding: 12px 0 30px;
+            }
+
+            .header {
+                padding: 14px 16px;
+            }
+
+            .header h1 {
+                font-size: 19px;
+            }
+
+            .create-user-section,
+            .users-list-section {
+                padding: 16px;
+            }
+
+            .form-grid {
+                grid-template-columns: 1fr;
+            }
+
+            .permissions-grid {
+                grid-template-columns: 1fr;
+            }
+        }
+    </style>
+</head>
+
+<body>
+    <div class="container">
+        <div class="header">
+            <h1>🅿️ ניהול משתמשים - מנהל חניון</h1>
+            <div class="header-actions">
+                <button class="logout-btn" onclick="logout()">🚪 התנתק</button>
+            </div>
+        </div>
+
+        <!-- מידע על החניון -->
+        <div class="parking-info">
+            <h2 id="parkingTitle">📄 טוען נתוני חניון...</h2>
+            <div class="parking-details" id="parkingDetails" style="display: none;">
+                <div class="parking-detail">
+                    <div class="label">מספר פרויקט</div>
+                    <div class="value" id="projectNumber">-</div>
+                </div>
+                <div class="parking-detail">
+                    <div class="label">שם חניון</div>
+                    <div class="value" id="parkingName">-</div>
+                </div>
+                <div class="parking-detail">
+                    <div class="label">סוג חברה</div>
+                    <div class="value" id="companyType">-</div>
+                </div>
+                <div class="parking-detail">
+                    <div class="label">סה"כ משתמשים</div>
+                    <div class="value" id="totalUsersCount">0</div>
+                </div>
+            </div>
+        </div>
+
+        <div class="main-content">
+            <!-- יצירת משתמש חדש -->
+            <div class="create-user-section">
+                <div class="section-header">
+                    <h2 class="section-title">➕ הוספת משתמש לחניון</h2>
+                </div>
+
+                <div class="info-note">
+                    💡 <strong>הערה:</strong> המשתמש החדש יתווסף לחניון שלך בלבד ויקבל גישה לנתונים של החניון הזה.
+                </div>
+
+                <div id="createAlert" style="display: none;"></div>
+
+                <form id="createUserForm">
+                    <div class="form-grid">
+                        <div class="form-group">
+                            <label for="username">שם משתמש *</label>
+                            <input type="text" id="username" name="username" required>
+                        </div>
+
+                        <div class="form-group">
+                            <label for="email">כתובת אימייל *</label>
+                            <input type="email" id="email" name="email" required>
+                        </div>
+
+                        <div class="form-group">
+                            <label for="phoneNumber">מספר נייד (לאפליקציה)</label>
+                            <input type="tel" id="phoneNumber" name="phoneNumber" placeholder="לדוגמא: 050-1234567">
+                        </div>
+
+                        <div class="form-group">
+                            <label for="companyList">רשימת מספרי חברות</label>
+                            <input type="text" id="companyList" name="companyList" placeholder="לדוגמא: 100,2-5">
+                            <small class="form-hint">
+                                הזינו מספרי חברות מופרדים במקף (-) או (,) בלבד. השאירו ריק אם לא רלוונטי.
+                            </small>
+                        </div>
+
+                        <div class="form-group">
+                            <label for="groupList">מספרי קבוצות מורשות (לאתר)</label>
+                            <input type="text" id="groupList" name="groupList" value="-1" placeholder="-1 (כללי) או לדוגמא: 2 או 2,4">
+                            <small class="form-hint">
+                                ברירת מחדל: -1 (כללי - גישה לכל הקבוצות). להגבלה הזינו מספרים מופרדים בפסיק, לדוגמא: 2 או 2,4.
+                            </small>
+                        </div>
+
+                        <div class="form-group">
+                            <label for="counting">הגבלת כמות רכבים (אופציונלי)</label>
+                            <input type="number" id="counting" name="counting" placeholder="0 = ללא הגבלה" min="0">
+                            <small class="form-hint">
+                                מספר הרכבים המקסימלי שהמשתמש יכול להחזיק בחניון.
+                            </small>
+                        </div>
+
+                        <div class="form-group">
+                            <label for="accessLevel">רמת גישה</label>
+                            <select id="accessLevel" name="accessLevel">
+                                <option value="single_parking">גישה לחניון בלבד</option>
+                            </select>
+                        </div>
+                    </div>
+
+                    <div class="form-group">
+                        <label>הרשאות משתמש</label>
+                        <div class="permissions-grid">
+                            <label class="permission-item permission-basic">
+                                <input type="checkbox" name="permissions" value="B" checked>
+                                <span>B - בסיס (צפייה ועריכה בסיסית)</span>
+                            </label>
+                            <label class="permission-item permission-basic">
+                                <input type="checkbox" name="permissions" value="2" checked>
+                                <span>2 - עריכת רכבים 1-2</span>
+                            </label>
+                            <label class="permission-item">
+                                <input type="checkbox" name="permissions" value="G">
+                                <span>G - יצירת אורחים</span>
+                            </label>
+                            <label class="permission-item">
+                                <input type="checkbox" name="permissions" value="N">
+                                <span>N - יצירת מנויים חדשים</span>
+                            </label>
+                            <label class="permission-item">
+                                <input type="checkbox" name="permissions" value="P" checked>
+                                <span>P - עדכון פרופילים</span>
+                            </label>
+                            <label class="permission-item">
+                                <input type="checkbox" name="permissions" value="R">
+                                <span>R - צפייה בדוחות</span>
+                            </label>
+                            <label class="permission-item">
+                                <input type="checkbox" name="permissions" value="T">
+                                <span>T - עריכת מספר תג</span>
+                            </label>
+                            <label class="permission-item">
+                                <input type="checkbox" name="permissions" value="1">
+                                <span>1 - עריכת רכב 1 בלבד</span>
+                            </label>
+                            <label class="permission-item">
+                                <input type="checkbox" name="permissions" value="3">
+                                <span>3 - עריכת כל הרכבים</span>
+                            </label>
+                        </div>
+                        <small class="form-hint" style="margin-top: 8px;">
+                            ברירת המחדל: B (בסיס) + 2 (עריכת רכבים 1-2). ניתן לבחור הרשאות נוספות.
+                        </small>
+                    </div>
+
+                    <button type="submit" class="btn btn-primary" id="createBtn">
+                        ✅ הוסף משתמש לחניון
+                    </button>
+                </form>
+            </div>
+
+            <!-- רשימת משתמשי החניון -->
+            <div class="users-list-section">
+                <div class="section-header">
+                    <h2 class="section-title">👥 משתמשי החניון</h2>
+                    <span class="users-count-pill" id="usersCountBadge">0 משתמשים</span>
+                </div>
+
+                <div id="listAlert" style="display: none;"></div>
+
+                <div class="table-toolbar">
+                    <input type="text" class="search-box" id="searchBox" placeholder="🔍 חפש לפי שם משתמש, אימייל, נייד או חברה...">
+                </div>
+
+                <div id="usersLoading" class="loading">📄 טוען רשימת משתמשים...</div>
+                <div id="usersContent" style="display: none;">
+                    <div class="table-responsive">
+                        <table class="users-table">
+                            <thead>
+                                <tr>
+                                    <th>שם משתמש</th>
+                                    <th>אימייל</th>
+                                    <th>נייד</th>
+                                    <th>חברה</th>
+                                    <th>קבוצות</th>
+                                    <th>תפקיד</th>
+                                    <th>רמת גישה</th>
+                                    <th>הרשאות</th>
+                                    <th>תאריך יצירה</th>
+                                    <th>סטטוס</th>
+                                    <th>פעולות</th>
+                                </tr>
+                            </thead>
+                            <tbody id="usersTableBody">
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Modal עריכת משתמש -->
+        <div id="editModal" class="edit-modal">
+            <div class="edit-modal-content">
+                <div class="edit-modal-header">
+                    <h2>✏️ עריכת משתמש</h2>
+                    <button type="button" class="close-modal" onclick="closeEditModal()">✖️</button>
+                </div>
+
+                <div id="editAlert" style="display: none;"></div>
+
+                <form id="editUserForm">
+                    <input type="hidden" id="editUserId" name="userId">
+
+                    <div class="form-grid">
+                        <div class="form-group">
+                            <label for="editUsername">שם משתמש *</label>
+                            <input type="text" id="editUsername" name="username" required>
+                        </div>
+
+                        <div class="form-group">
+                            <label for="editEmail">כתובת אימייל *</label>
+                            <input type="email" id="editEmail" name="email" required>
+                        </div>
+
+                        <div class="form-group">
+                            <label for="editPhoneNumber">מספר נייד (לאפליקציה)</label>
+                            <input type="tel" id="editPhoneNumber" name="phoneNumber" placeholder="לדוגמא 050-1234567">
+                        </div>
+
+                        <div class="form-group">
+                            <label for="editCompanyList">רשימת מספרי חברות</label>
+                            <input type="text" id="editCompanyList" name="companyList" placeholder="לדוגמא: 100,2-55">
+                        </div>
+
+                        <div class="form-group">
+                            <label for="editGroupList">מספרי קבוצות מורשות (לאתר)</label>
+                            <input type="text" id="editGroupList" name="groupList" value="-1" placeholder="-1 (כללי) או לדוגמא: 2 או 2,4">
+                            <small class="form-hint">
+                                -1 = כללי (הכל), או מספרי קבוצות מופרדים בפסיק (לדוגמא: 2 או 2,4).
+                            </small>
+                        </div>
+
+                        <div class="form-group">
+                            <label for="editCounting">הגבלת כמות רכבים</label>
+                            <input type="number" id="editCounting" name="counting" placeholder="0" min="0">
+                        </div>
+
+                        <div class="form-group">
+                            <label for="editAccessLevel">רמת גישה</label>
+                            <select id="editAccessLevel" name="accessLevel">
+                                <option value="single_parking">גישה לחניון בלבד</option>
+                            </select>
+                        </div>
+                    </div>
+
+                    <div class="form-group">
+                        <label>הרשאות משתמש</label>
+                        <div class="permissions-grid" id="editPermissionsGrid">
+                            <label class="permission-item permission-basic">
+                                <input type="checkbox" name="editPermissions" value="B">
+                                <span>B - בסיס (צפייה ועריכה בסיסית)</span>
+                            </label>
+                            <label class="permission-item permission-basic">
+                                <input type="checkbox" name="editPermissions" value="2">
+                                <span>2 - עריכת רכבים 1-2</span>
+                            </label>
+                            <label class="permission-item">
+                                <input type="checkbox" name="editPermissions" value="G">
+                                <span>G - יצירת אורחים</span>
+                            </label>
+                            <label class="permission-item">
+                                <input type="checkbox" name="editPermissions" value="N">
+                                <span>N - יצירת מנויים חדשים</span>
+                            </label>
+                            <label class="permission-item">
+                                <input type="checkbox" name="editPermissions" value="P">
+                                <span>P - עדכון פרופילים</span>
+                            </label>
+                            <label class="permission-item">
+                                <input type="checkbox" name="editPermissions" value="R">
+                                <span>R - צפייה בדוחות</span>
+                            </label>
+                            <label class="permission-item">
+                                <input type="checkbox" name="editPermissions" value="T">
+                                <span>T - עריכת מספר תג</span>
+                            </label>
+                            <label class="permission-item">
+                                <input type="checkbox" name="editPermissions" value="1">
+                                <span>1 - עריכת רכב 1 בלבד</span>
+                            </label>
+                            <label class="permission-item">
+                                <input type="checkbox" name="editPermissions" value="3">
+                                <span>3 - עריכת כל הרכבים</span>
+                            </label>
+                        </div>
+                    </div>
+
+                    <div style="display: flex; gap: 10px; margin-top: 18px;">
+                        <button type="submit" class="btn btn-primary" id="editBtn" style="flex: 1;">
+                            ✅ עדכן משתמש
+                        </button>
+                        <button type="button" class="btn close-modal" onclick="closeEditModal()" style="flex: 0 0 auto;">
+                            ביטול
+                        </button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        let parkingInfo = null;
+        let allUsers = [];
+        let currentUserId = null;
+
+        function escapeHtml(str) {
+            if (str === null || str === undefined) return '';
+            return String(str)
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
+
+        function logout() {
+            if (confirm('האם אתה בטוח שברצונך להתנתק?')) {
+                sessionStorage.clear();
+                localStorage.clear();
+                window.location.href = '/login.html';
+            }
+        }
+
+        function renderPermissionTags(permissions) {
+            const permMap = {
+                'G': 'אורח',
+                'N': 'מנוי חדש',
+                'P': 'פרופיל',
+                'R': 'דוחות',
+                'T': 'תג',
+                '1': 'רכב 1',
+                '2': 'רכבים 1-2',
+                '3': 'כל הרכבים',
+                'B': 'בסיס'
+            };
+
+            const perms = (permissions || 'B').split('');
+            return '<div class="perm-tags">' +
+                perms.map(p => `<span class="perm-tag">${escapeHtml(permMap[p] || p)}</span>`).join('') +
+                '</div>';
+        }
+
+        async function loadParkingInfo() {
+            try {
+                const response = await fetch('/api/parking-manager/get-parking-info');
+                const data = await response.json();
+
+                if (data.success) {
+                    parkingInfo = data.parking_info;
+                    allUsers = data.users || [];
+                    currentUserId = data.current_user_id;
+
+                    document.getElementById('parkingTitle').textContent = `החניון שלך: ${parkingInfo.parking_name}`;
+                    document.getElementById('projectNumber').textContent = parkingInfo.project_number;
+                    document.getElementById('parkingName').textContent = parkingInfo.parking_name;
+                    document.getElementById('companyType').textContent = parkingInfo.company_type || 'לא צוין';
+                    document.getElementById('totalUsersCount').textContent = allUsers.length;
+                    document.getElementById('parkingDetails').style.display = 'grid';
+
+                    displayUsers(allUsers);
+                    document.getElementById('usersLoading').style.display = 'none';
+                    document.getElementById('usersContent').style.display = 'block';
+                } else {
+                    showAlert('createAlert', 'error', data.message);
+                }
+            } catch (error) {
+                showAlert('createAlert', 'error', 'שגיאה בטעינת נתוני החניון');
+            }
+        }
+
+        function displayUsers(users) {
+            const tbody = document.getElementById('usersTableBody');
+            tbody.innerHTML = '';
+            document.getElementById('usersCountBadge').textContent = `${users.length} משתמשים`;
+
+            if (users.length === 0) {
+                tbody.innerHTML = '<tr><td colspan="11" style="text-align: center; color: #6c757d; padding: 24px;">אין משתמשים להצגה</td></tr>';
+                return;
+            }
+
+            users.forEach(user => {
+                const row = document.createElement('tr');
+                const uid = user.id || user.user_id || user.ID;
+
+                const statusClass = user.is_temp_password ? 'status-temp' : 'status-active';
+                const statusText = user.is_temp_password ? 'סיסמה זמנית' : 'פעיל';
+                const createdDate = user.created_at ? new Date(user.created_at).toLocaleDateString('he-IL') : '-';
+
+                const permissions = user.permissions || 'B';
+                const permissionHtml = renderPermissionTags(permissions);
+
+                const companyList = user.company_list || '-';
+                const rawGroupList = (user.group_list !== undefined && user.group_list !== null && String(user.group_list).trim() !== '')
+                    ? String(user.group_list).trim()
+                    : '-1';
+                const isAllGroups = rawGroupList === '-1';
+                const groupBadgeHtml = `<span class="group-badge ${isAllGroups ? 'group-badge-all' : 'group-badge-restricted'}">${isAllGroups ? 'כללי (-1)' : escapeHtml(rawGroupList)}</span>`;
+
+                const targetCodeType = String(user.code_type || '').trim().toLowerCase();
+                const isSelf = currentUserId !== null && String(uid) === String(currentUserId);
+                const isProtectedRole = targetCodeType === 'parking_manager' || targetCodeType === 'master';
+                const canDelete = !isSelf && !isProtectedRole;
+
+                const deleteBtnHtml = canDelete
+                    ? `<button class="btn btn-sm btn-delete" onclick="deleteUser('${escapeHtml(uid)}', '${escapeHtml(user.username)}')" title="מחיקת משתמש">🗑️ מחיקה</button>`
+                    : '';
+
+                row.innerHTML = `
+                    <td class="nowrap"><strong>${escapeHtml(user.username)}</strong></td>
+                    <td class="email-cell">${escapeHtml(user.email)}</td>
+                    <td class="phone-cell">${escapeHtml(user.phone_number || '-')}</td>
+                    <td>${escapeHtml(companyList)}</td>
+                    <td class="nowrap">${groupBadgeHtml}</td>
+                    <td class="nowrap">${escapeHtml(user.role || 'משתמש')}</td>
+                    <td class="nowrap">${escapeHtml(user.access_level || 'גישה בסיסית')}</td>
+                    <td>${permissionHtml}</td>
+                    <td class="nowrap">${escapeHtml(createdDate)}</td>
+                    <td class="nowrap"><span class="status-badge ${statusClass}">${statusText}</span></td>
+                    <td>
+                        <div class="actions-cell">
+                            <button class="btn btn-sm btn-edit" onclick="editUser('${escapeHtml(uid)}')" title="עריכת משתמש">✏️ עריכה</button>
+                            ${deleteBtnHtml}
+                        </div>
+                    </td>
+                `;
+
+                tbody.appendChild(row);
+            });
+        }
+
+        document.getElementById('searchBox').addEventListener('input', function (e) {
+            const searchTerm = e.target.value.toLowerCase().trim();
+            const filteredUsers = allUsers.filter(user =>
+                (user.username || '').toLowerCase().includes(searchTerm) ||
+                (user.email || '').toLowerCase().includes(searchTerm) ||
+                (user.phone_number || '').toLowerCase().includes(searchTerm) ||
+                (user.company_list || '').toLowerCase().includes(searchTerm)
+            );
+            displayUsers(filteredUsers);
+        });
+
+        document.addEventListener('change', function (e) {
+            if (e.target.name === 'permissions' || e.target.name === 'editPermissions') {
+                const bCheckbox = document.querySelector(`input[name="${e.target.name}"][value="B"]`);
+                const twoCheckbox = document.querySelector(`input[name="${e.target.name}"][value="2"]`);
+                const checkedBoxes = document.querySelectorAll(`input[name="${e.target.name}"]:checked`);
+
+                if (checkedBoxes.length === 0) {
+                    if (bCheckbox) bCheckbox.checked = true;
+                    if (twoCheckbox) twoCheckbox.checked = true;
+                }
+            }
+        });
+
+        function editUser(userId) {
+            const user = allUsers.find(u => {
+                const userIdToCheck = u.id || u.user_id || u.ID;
+                return userIdToCheck == userId;
+            });
+
+            if (!user) {
+                alert('משתמש לא נמצא');
+                return;
+            }
+
+            document.getElementById('editUserId').value = userId;
+            document.getElementById('editUsername').value = user.username || '';
+            document.getElementById('editEmail').value = user.email || '';
+            document.getElementById('editPhoneNumber').value = user.phone_number || '';
+            document.getElementById('editCompanyList').value = user.company_list || '';
+            document.getElementById('editGroupList').value = (user.group_list !== undefined && user.group_list !== null && String(user.group_list).trim() !== '') ? String(user.group_list).trim() : '-1';
+            document.getElementById('editCounting').value = user.counting || 0;
+            document.getElementById('editAccessLevel').value = 'single_parking';
+
+            const permissions = user.permissions || 'B2';
+            const editPermissionBoxes = document.querySelectorAll('input[name="editPermissions"]');
+            editPermissionBoxes.forEach(box => {
+                box.checked = permissions.includes(box.value);
+            });
+
+            document.getElementById('editAlert').style.display = 'none';
+            document.getElementById('editModal').style.display = 'block';
+        }
+
+        function closeEditModal() {
+            document.getElementById('editModal').style.display = 'none';
+            document.getElementById('editAlert').style.display = 'none';
+        }
+
+        async function deleteUser(userId, username) {
+            if (!confirm(`האם אתה בטוח שברצונך למחוק את המשתמש "${username}"?\nפעולה זו אינה ניתנת לביטול.`)) {
+                return;
+            }
+
+            try {
+                const response = await fetch('/api/parking-manager/delete-user', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify({ user_id: userId })
+                });
+
+                const data = await response.json();
+                if (data.success) {
+                    showAlert('listAlert', 'success', data.message);
+                    loadParkingInfo();
+                } else {
+                    showAlert('listAlert', 'error', data.message || 'שגיאה במחיקת המשתמש');
+                }
+            } catch (error) {
+                showAlert('listAlert', 'error', 'שגיאה במחיקת המשתמש');
+            }
+        }
+
+        document.getElementById('createUserForm').addEventListener('submit', async function (e) {
+            e.preventDefault();
+
+            const createBtn = document.getElementById('createBtn');
+            const originalText = createBtn.textContent;
+            createBtn.textContent = '📄 מוסיף משתמש...';
+            createBtn.disabled = true;
+
+            const formData = new FormData(e.target);
+
+            const permissions = [];
+            document.querySelectorAll('input[name="permissions"]:checked').forEach(checkbox => {
+                permissions.push(checkbox.value);
+            });
+
+            let permissionsString = permissions.length > 0 ? permissions.join('') : 'B2';
+            if (!permissionsString.includes('B')) {
+                permissionsString = 'B' + permissionsString;
+            }
+
+            const userData = {
+                username: formData.get('username'),
+                email: formData.get('email'),
+                phone_number: formData.get('phoneNumber'),
+                access_level: formData.get('accessLevel'),
+                company_list: formData.get('companyList'),
+                group_list: (formData.get('groupList') || '-1').trim() || '-1',
+                counting: formData.get('counting'),
+                permissions: permissionsString
+            };
+
+            try {
+                const response = await fetch('/api/parking-manager/create-user', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify(userData)
+                });
+
+                const data = await response.json();
+
+                if (data.success) {
+                    showAlert('createAlert', 'success', data.message);
+                    e.target.reset();
+                    document.getElementById('groupList').value = '-1';
+                    document.querySelector('input[name="permissions"][value="B"]').checked = true;
+                    document.querySelector('input[name="permissions"][value="2"]').checked = true;
+                    document.querySelector('input[name="permissions"][value="P"]').checked = true;
+                    loadParkingInfo();
+                } else {
+                    showAlert('createAlert', 'error', data.message);
+                }
+            } catch (error) {
+                showAlert('createAlert', 'error', 'שגיאה בהוספת משתמש');
+            }
+
+            createBtn.textContent = originalText;
+            createBtn.disabled = false;
+        });
+
+        document.getElementById('editUserForm').addEventListener('submit', async function (e) {
+            e.preventDefault();
+
+            const editBtn = document.getElementById('editBtn');
+            const originalText = editBtn.textContent;
+            editBtn.textContent = '📄 מעדכן משתמש...';
+            editBtn.disabled = true;
+
+            const formData = new FormData(e.target);
+
+            const permissions = [];
+            document.querySelectorAll('input[name="editPermissions"]:checked').forEach(checkbox => {
+                permissions.push(checkbox.value);
+            });
+
+            if (!permissions.includes('B')) {
+                permissions.unshift('B');
+            }
+
+            const userData = {
+                user_id: formData.get('userId') || '',
+                username: formData.get('username') || '',
+                email: formData.get('email') || '',
+                phone_number: formData.get('phoneNumber') || '',
+                access_level: formData.get('accessLevel') || 'single_parking',
+                company_list: formData.get('companyList') || '',
+                group_list: (formData.get('groupList') || '-1').trim() || '-1',
+                counting: formData.get('counting'),
+                permissions: permissions.join('') || 'B2'
+            };
+
+            try {
+                const response = await fetch('/api/parking-manager/update-user', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify(userData)
+                });
+
+                const data = await response.json();
+
+                if (data.success) {
+                    showAlert('editAlert', 'success', data.message);
+                    setTimeout(() => {
+                        closeEditModal();
+                        loadParkingInfo();
+                    }, 1200);
+                } else {
+                    showAlert('editAlert', 'error', data.message);
+                }
+            } catch (error) {
+                showAlert('editAlert', 'error', 'שגיאה בעדכון משתמש: ' + error.message);
+            }
+
+            editBtn.textContent = originalText;
+            editBtn.disabled = false;
+        });
+
+        function showAlert(elementId, type, message) {
+            const alertDiv = document.getElementById(elementId);
+            alertDiv.className = `alert alert-${type === 'success' ? 'success' : 'danger'}`;
+            alertDiv.textContent = message;
+            alertDiv.style.display = 'block';
+
+            setTimeout(() => {
+                alertDiv.style.display = 'none';
+            }, 5000);
+        }
+
+        // סגירת מודל בלחיצה על הרקע
+        window.addEventListener('click', function (e) {
+            const modal = document.getElementById('editModal');
+            if (e.target === modal) {
+                closeEditModal();
+            }
+        });
+
+        window.editUser = editUser;
+        window.deleteUser = deleteUser;
+        window.closeEditModal = closeEditModal;
+        window.logout = logout;
+        window.addEventListener('load', loadParkingInfo);
+    </script>
+    <script>(function () { 'use strict'; document.addEventListener('keydown', function (e) { if (e.key === 'F12' || (e.ctrlKey && e.shiftKey && e.key === 'I') || (e.ctrlKey && e.shiftKey && e.key === 'J') || (e.ctrlKey && e.key === 'u')) { e.preventDefault(); e.stopPropagation(); alert('פעולה לא מותרת במערכת זו'); return false; } }); document.addEventListener('contextmenu', function (e) { e.preventDefault(); alert('עכבר ימני חסום במערכת זו'); return false; }); document.addEventListener('selectstart', function (e) { e.preventDefault(); return false; }); document.addEventListener('dragstart', function (e) { e.preventDefault(); return false; }); let devtools = { open: false, orientation: null }; setInterval(function () { if (window.outerHeight - window.innerHeight > 200 || window.outerWidth - window.innerWidth > 200) { if (!devtools.open) { devtools.open = true; alert('סגירת כלי פיתוח נדרשת'); window.location.href = 'about:blank'; } } else { devtools.open = false; } }, 500); setInterval(function () { console.clear(); }, 1000); })();</script>
+</body>
+
+</html>
