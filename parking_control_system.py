@@ -4960,8 +4960,21 @@ def api_control_update_company_quota():
 # ============================================================================
 # 10. ROUTES: TAB 4 - VEHICLE SEARCH (SUBSCRIBER, TRANSIENT & RECEIPT COPY)
 # ============================================================================
+def normalize_il_plate(plate_raw):
+    """מנקה מספר רכב ומתעלם מקידומות PC / PCPC / 99 כאשר יש אחריהן 7 או 8 ספרות."""
+    clean_p = re.sub(r'[^0-9A-Za-zמ]', '', str(plate_raw or '')).upper()
+    if not clean_p:
+        return ""
+    m_pc = re.match(r'^(?:PC)+(99\d{7,8}|\d{7,8})$', clean_p)
+    if m_pc:
+        clean_p = m_pc.group(1)
+    m_99 = re.match(r'^99(\d{7,8})$', clean_p)
+    if m_99:
+        clean_p = m_99.group(1)
+    return clean_p
+
 def format_il_plate_str(plate_raw):
-    clean_p = re.sub(r'[^0-9A-Za-z]', '', str(plate_raw or '')).upper()
+    clean_p = normalize_il_plate(plate_raw)
     if clean_p.isdigit():
         if len(clean_p) == 7:
             return f"{clean_p[:2]}-{clean_p[2:5]}-{clean_p[5:]}"
@@ -4979,88 +4992,129 @@ def format_receipt_dt_il(dt_str):
 def fetch_vehicle_receipts(ip, port, clean_plate="", cepan="", days=30, limit=10, parking_name_fallback="", date_str=""):
     """
     שולף העתקי קבלות מהבקר דרך /vehicle-api/receipt.jsp (שמאחד EJINDEX + קובצי .ej0 ב-C:\\newsys\\data\\ej\\Tran + UDBMOVEMENT + EPTLOG + TEXT_L).
-    תומך בסינון מדויק לפי תאריך (today / yesterday / YYYY-MM-DD / DD/MM/YYYY).
+    תומך בסינון מדויק לפי תאריך (today / yesterday / YYYY-MM-DD / DD/MM/YYYY) ומתעלם מקידומות PC / PCPC / 99 לפני 7-8 ספרות.
     """
-    params = {
-        "days": str(max(1, min(365, int(days or 30)))),
-        "limit": str(max(1, min(25, int(limit or 10))))
-    }
-    if clean_plate:
-        params["plate"] = clean_plate
-    if cepan:
-        params["cepan"] = cepan
-    if date_str:
-        params["date"] = str(date_str).strip()
+    base_plate = normalize_il_plate(clean_plate)
 
-    try:
-        res = make_sb_request("GET", ip, port, "/vehicle-api/receipt.jsp", params=params, timeout=7.5)
-    except Exception as e:
-        return {
-            "success": False,
-            "needs_war_update": False,
-            "operator": {"parking_name": parking_name_fallback or ""},
-            "receipts": [],
-            "message": f"שגיאת תקשורת מול שרת החניון: {e}"
+    def _call_single(plate_q, cepan_q):
+        params = {
+            "days": str(max(1, min(365, int(days or 30)))),
+            "limit": str(max(1, min(25, int(limit or 10))))
         }
+        if plate_q:
+            params["plate"] = plate_q
+        if cepan_q:
+            params["cepan"] = cepan_q
+        if date_str:
+            params["date"] = str(date_str).strip()
+        try:
+            res = make_sb_request("GET", ip, port, "/vehicle-api/receipt.jsp", params=params, timeout=7.5)
+        except Exception as e:
+            return None, f"שגיאת תקשורת מול שרת החניון: {e}", False, 0
+        st = res.get("status", 0)
+        if st == 404:
+            return None, "יש לעדכן את vehicle-api.war בשרת החניון לצורך הפקת העתק קבלה", True, st
+        if st != 200 or not res.get("text"):
+            return None, f"שגיאה משרת החניון (HTTP {st})", False, st
+        try:
+            pl = json.loads(res["text"])
+        except Exception:
+            return None, "תגובה לא תקינה מ-receipt.jsp בשרת החניון", False, st
+        if not pl.get("success"):
+            return None, pl.get("message") or "לא ניתן היה לאתר העתק קבלה", False, st
+        return pl, "", False, st
 
-    status = res.get("status", 0)
-    if status == 404:
+    payload, err_msg, needs_war, _ = _call_single(base_plate, cepan)
+    if payload is None:
         return {
             "success": False,
-            "needs_war_update": True,
+            "needs_war_update": needs_war,
             "operator": {"parking_name": parking_name_fallback or ""},
             "receipts": [],
-            "message": "יש לעדכן את vehicle-api.war בשרת החניון לצורך הפקת העתק קבלה"
-        }
-    if status != 200 or not res.get("text"):
-        return {
-            "success": False,
-            "needs_war_update": False,
-            "operator": {"parking_name": parking_name_fallback or ""},
-            "receipts": [],
-            "message": f"שגיאה משרת החניון (HTTP {status})"
-        }
-
-    try:
-        payload = json.loads(res["text"])
-    except Exception:
-        return {
-            "success": False,
-            "needs_war_update": False,
-            "operator": {"parking_name": parking_name_fallback or ""},
-            "receipts": [],
-            "message": "תגובה לא תקינה מ-receipt.jsp בשרת החניון"
+            "message": err_msg
         }
 
-    if not payload.get("success"):
-        return {
-            "success": False,
-            "needs_war_update": False,
-            "operator": {"parking_name": parking_name_fallback or ""},
-            "receipts": [],
-            "message": payload.get("message") or "לא ניתן היה לאתר העתק קבלה"
-        }
+    # If the controller runs an older receipt.jsp without native PC/PCPC/99 matching, also query prefixed variants in parallel!
+    all_raw_receipts = list(payload.get("receipts") or [])
+    all_cepans = list(payload.get("cepan_list") or [])
+    all_app_payments = list(payload.get("app_payments") or [])
+    if not payload.get("prefix_match_supported") and base_plate.isdigit() and len(base_plate) in (7, 8):
+        variants = [f"PC{base_plate}", f"PCPC{base_plate}", f"99{base_plate}"]
+        with ThreadPoolExecutor(max_workers=3) as ex_v:
+            futs = [ex_v.submit(_call_single, vp, "") for vp in variants]
+            for fut in futs:
+                try:
+                    v_pl, _, _, _ = fut.result()
+                    if v_pl and v_pl.get("success"):
+                        all_raw_receipts.extend(v_pl.get("receipts") or [])
+                        all_app_payments.extend(v_pl.get("app_payments") or [])
+                        for c_item in (v_pl.get("cepan_list") or []):
+                            if c_item not in all_cepans:
+                                all_cepans.append(c_item)
+                except Exception:
+                    pass
 
     op = payload.get("operator") or {}
     if not op.get("parking_name") and parking_name_fallback:
         op["parking_name"] = parking_name_fallback
 
     enriched = []
-    for r in (payload.get("receipts") or []):
+    seen_ids = set()
+    dedup_apps = []
+    seen_app_keys = set()
+    for ap in all_app_payments:
+        ak = f"{ap.get('cepan')}|{ap.get('device')}|{ap.get('payment_time')}"
+        if ak not in seen_app_keys:
+            seen_app_keys.add(ak)
+            dedup_apps.append(ap)
+
+    for r in all_raw_receipts:
+        dev_i = 0
+        try:
+            dev_i = int(r.get("payment_device") or 0)
+        except Exception:
+            dev_i = 0
+        if dev_i in (610, 699):
+            ak = f"{r.get('cepan')}|{dev_i}|{r.get('payment_time')}"
+            if ak not in seen_app_keys:
+                seen_app_keys.add(ak)
+                dedup_apps.append({
+                    "provider": "pango" if dev_i == 610 else "cello",
+                    "provider_he": "פנגו" if dev_i == 610 else "סלופארק",
+                    "device": dev_i,
+                    "cepan": r.get("cepan") or "",
+                    "payment_time": r.get("payment_time") or "",
+                    "amount": float(r.get("total_amount") or 0)
+                })
         try:
             if float(r.get("total_amount") or 0) <= 0:
                 continue
         except Exception:
             continue
+        rid = str(r.get("receipt_id") or "")
+        if rid and rid in seen_ids:
+            continue
+        if rid:
+            seen_ids.add(rid)
         rec = dict(r)
-        rec_plate = rec.get("plate") or clean_plate
+        rec_plate = normalize_il_plate(rec.get("plate") or base_plate)
         rec["plate"] = rec_plate
         rec["formatted_plate"] = format_il_plate_str(rec_plate)
         rec["entry_time_il"] = format_receipt_dt_il(rec.get("entry_time"))
         rec["exit_time_il"] = format_receipt_dt_il(rec.get("exit_time"))
         rec["payment_time_il"] = format_receipt_dt_il(rec.get("payment_time"))
         rec["copy_label"] = "העתק קבלה"
+        if dev_i == 610:
+            rec["external_app"] = "pango"
+            rec["external_app_he"] = "פנגו"
+        elif dev_i == 699:
+            rec["external_app"] = "cello"
+            rec["external_app_he"] = "סלופארק"
         enriched.append(rec)
+
+    enriched.sort(key=lambda x: str(x.get("payment_time") or ""), reverse=True)
+    enriched = enriched[:max(1, min(25, int(limit or 10)))]
+    dedup_apps.sort(key=lambda x: str(x.get("payment_time") or ""), reverse=True)
 
     return {
         "success": True,
@@ -5068,7 +5122,8 @@ def fetch_vehicle_receipts(ip, port, clean_plate="", cepan="", days=30, limit=10
         "operator": op,
         "vat_rate_default": payload.get("vat_rate_default", 18.0),
         "ej_dir_exists": bool(payload.get("ej_dir_exists")),
-        "cepan_list": payload.get("cepan_list") or [],
+        "cepan_list": all_cepans,
+        "app_payments": dedup_apps,
         "date_filter": payload.get("date_filter") or str(date_str or ""),
         "count": len(enriched),
         "receipts": enriched
@@ -5318,7 +5373,7 @@ def api_control_search_vehicle():
     proj = str(data.get('project_number') or user.get('active_project_number') or user.get('project_number') or '')
     plate_raw = str(data.get('plate') or data.get('license_plate') or '').strip()
 
-    clean_plate = re.sub(r'[^0-9A-Za-zמ]', '', plate_raw).upper()
+    clean_plate = normalize_il_plate(plate_raw)
     if not clean_plate:
         return jsonify({'success': False, 'message': 'נא להקליד מספר רכב לחיפוש'}), 400
 
@@ -5352,6 +5407,39 @@ def api_control_search_vehicle():
             if rec_retry.get("success") and rec_retry.get("receipts"):
                 rec_res = rec_retry
 
+    # If active transient ticket shows ₪0, check LOGGVORGANG app_payments (610=Pango, 699=Cello)
+    app_payments = rec_res.get("app_payments") or []
+    app_payment_notice = ""
+    if app_payments:
+        latest_ap = app_payments[0]
+        ap_dev = int(latest_ap.get("device") or 0)
+        ap_he = latest_ap.get("provider_he") or ("פנגו" if ap_dev == 610 else ("סלופארק" if ap_dev == 699 else ""))
+        if ap_he:
+            app_payment_notice = f"שולם ב{ap_he}"
+
+    if trans_res and trans_res.get("found") and float(trans_res.get("amount_nis") or 0) <= 0 and app_payments:
+        active_ep = str(trans_res.get("epan") or trans_res.get("ticket_id") or "").replace("?", "")
+        matched_ap = None
+        if active_ep:
+            for ap in app_payments:
+                ap_cp = str(ap.get("cepan") or "").replace("?", "")
+                if ap_cp and (ap_cp == active_ep or ap_cp.startswith(active_ep) or active_ep.startswith(ap_cp)):
+                    matched_ap = ap
+                    break
+        if not matched_ap:
+            today_prefix = get_il_now().strftime("%Y-%m-%d")
+            for ap in app_payments:
+                if str(ap.get("payment_time") or "").startswith(today_prefix):
+                    matched_ap = ap
+                    break
+        if matched_ap:
+            ap_dev = int(matched_ap.get("device") or 0)
+            ap_he = matched_ap.get("provider_he") or ("פנגו" if ap_dev == 610 else "סלופארק")
+            trans_res["paid_via"] = ap_he
+            trans_res["paid_via_device"] = ap_dev
+            trans_res["price_display"] = f"שולם ב{ap_he}"
+            trans_res["status_he"] = f"שולם ב{ap_he}"
+
     sub_res["price_info"] = trans_res
     if not sub_res.get("is_subscriber") and trans_res and trans_res.get("found"):
         sub_res["status_title"] = "רכב מזדמן בחניון"
@@ -5370,11 +5458,13 @@ def api_control_search_vehicle():
         'ticket_payment': trans_res,
         'receipt_operator': rec_res.get('operator') or {'parking_name': lot_name},
         'receipts': rec_res.get('receipts') or [],
+        'app_payments': app_payments,
         'receipts_meta': {
             'success': bool(rec_res.get('success')),
             'needs_war_update': bool(rec_res.get('needs_war_update')),
             'ej_dir_exists': bool(rec_res.get('ej_dir_exists')),
             'date_filter': rec_res.get('date_filter') or date_filter,
+            'app_payment_notice': app_payment_notice,
             'count': len(rec_res.get('receipts') or []),
             'message': rec_res.get('message') or ''
         }
@@ -5395,7 +5485,7 @@ def api_control_search_receipts():
     days = data.get('days') or 30
     limit = data.get('limit') or 15
 
-    clean_plate = re.sub(r'[^0-9A-Za-zמ]', '', plate_raw).upper()
+    clean_plate = normalize_il_plate(plate_raw)
     clean_cepan = re.sub(r'[^0-9A-Za-z?]', '', cepan_raw)
     if not clean_plate and not clean_cepan:
         return jsonify({'success': False, 'message': 'נא להזין מספר רכב או CEPAN לחיפוש קבלה'}), 400
